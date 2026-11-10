@@ -40,6 +40,7 @@ const AddUserPage = lazy(() => import("./Pages/Admin/AddUserPage"));
 const AdminPromotionsPage = lazy(() => import("./Pages/Admin/PromotionsPage"));
 const PromotionBuilderPage = lazy(() => import("./Pages/Admin/PromotionBuilderPage"));
 const PrescriptionsListPage = lazy(() => import("./Pages/Admin/PrescriptionsList"));
+const ContactEnquiriesPage = lazy(() => import("./Pages/Admin/ContactEnquiriesPage"));
 const MenuBuilderPage = lazy(() => import("./Pages/Admin/MenuBuilderPage"));
 const HomePageBuilderPage = lazy(() => import("./Pages/Admin/HomePageBuilderPage"));
 const StaffTreeBuilderPage = lazy(() => import("./Pages/Admin/StaffTreeBuilderPage"));
@@ -158,6 +159,7 @@ const App = () => {
 
                         {/* Prescriptions Management */}
                         <Route path="prescriptions" element={<PrescriptionsListPage />} />
+                        <Route path="contact-enquiries" element={<ContactEnquiriesPage />} />
                     </Route>
                 </Routes>
             </Suspense>

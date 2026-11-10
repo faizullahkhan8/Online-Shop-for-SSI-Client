@@ -21,6 +21,7 @@ import {
     LayoutTemplate,
     Building2,
     MessageSquare,
+    Inbox,
     Settings as SettingsIcon,
 } from "lucide-react";
 
@@ -290,6 +291,13 @@ const AdminSidebar = ({ mobile = false, onNavigate }) => {
                         }
                     >
                         Prescriptions
+                    </MenuItem>
+
+                    <MenuItem
+                        component={<NavLink to="/admin-dashboard/contact-enquiries" />}
+                        icon={<Inbox size={18} />}
+                    >
+                        Contact Enquiries
                     </MenuItem>
 
                     <SubMenu

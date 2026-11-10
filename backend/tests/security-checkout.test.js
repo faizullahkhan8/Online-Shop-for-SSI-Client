@@ -96,6 +96,32 @@ describe("P1 and P2 account, shopping, reporting, and socket regressions", { con
         await replica?.stop();
     });
 
+    it("accepts guest contact enquiries once and restricts follow-up to admins", async () => {
+        const path = "/contact-enquiries";
+        const key = randomUUID();
+        const body = { name: "Test sender", email: "sender@example.test", subject: "Delivery question", message: "Can I change my delivery address?" };
+        assert.equal((await request(path, { method: "POST", body: { ...body, email: "invalid" } })).status, 400);
+        const submissions = await Promise.all([1, 2].map(() => request(path, { method: "POST", body, key })));
+        assert.deepEqual(submissions.map(result => result.status).sort(), [200, 201]);
+        assert.ok(submissions.every(result => Object.keys(result.body).join() === "success"));
+        assert.equal((await request(path, { method: "POST", body: { ...body, subject: "Different question" }, key })).status, 409);
+        assert.equal((await request(path)).status, 401);
+        assert.equal((await request(path, { cookie: customerAuth.cookie })).status, 401);
+
+        const adminOptions = { cookie: adminAuth.cookie };
+        const listing = await request(`${path}?status=new`, adminOptions);
+        assert.equal(listing.status, 200);
+        assert.equal(listing.body.entries.length, 1);
+        assert.equal(listing.body.entries[0].message, body.message);
+
+        const update = { method: "PATCH", body: { status: "resolved", expectedStatus: "new" } };
+        assert.equal((await request(`${path}/${key}`, { ...update, cookie: customerAuth.cookie })).status, 401);
+        assert.equal((await request(`${path}/${key}`, { ...update, ...adminOptions })).body.status, "resolved");
+        assert.equal((await request(`${path}/${key}`, { ...update, ...adminOptions, body: { ...update.body, status: "in-progress" } })).status, 409);
+        assert.equal((await request(`${path}?status=new`, adminOptions)).body.entries.length, 0);
+        assert.equal((await request(`${path}?status=resolved`, adminOptions)).body.entries[0]._id, key);
+    });
+
     it("rejects stale catalog balances and records replay-safe stock adjustments", async () => {
         const p = await product(10);
         const placed = await request("/orders/place-order", { method: "POST", cookie: customerAuth.cookie, body: orderPayload(p) });

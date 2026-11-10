@@ -1,224 +1,132 @@
-import { FormField, FieldLabel, FieldControl } from "../UI/FormField";
-import { useState } from "react";
+import { createElement, useRef, useState } from "react";
+import { ArrowUpRight, CheckCircle2, FileText, Mail, MapPin, Phone, Send } from "lucide-react";
 import { Link } from "react-router-dom";
-import {
-    ArrowRight,
-    Instagram,
-    Twitter,
-    Linkedin,
-    MapPin,
-    Phone,
-    Mail,
-    ShieldCheck,
-    Mailbox,
-    Facebook,
-} from "lucide-react";
+import { useGetHomePage } from "../api/hooks/homePage.api";
+import apiClient from "../api/apiClient";
+import { usePendingActions } from "../hooks/usePendingActions";
+import Button from "../UI/Button";
+import { FieldControl, FieldLabel, FormField } from "../UI/FormField";
 
-const ContactPage = () => {
-    const [formData, setFormData] = useState({
-        name: "",
-        message: "",
-    });
+const emptyForm = { name: "", email: "", subject: "", message: "" };
+const fields = [
+    { name: "name", label: "Full name", autoComplete: "name", minLength: 2, maxLength: 100 },
+    { name: "email", label: "Email address", type: "email", autoComplete: "email", maxLength: 254 },
+    { name: "subject", label: "Subject", minLength: 3, maxLength: 140, placeholder: "What can we help with?" },
+    { name: "message", label: "Message", as: "textarea", rows: 5, minLength: 10, maxLength: 3000, placeholder: "Tell us a little about your enquiry" },
+];
 
-    const handleSendEmail = (e) => {
-        e.preventDefault();
-        const businessEmail = "faizullahofficial0@gmail.com";
-        const subject = encodeURIComponent(`Contact Inquiry: ${formData.name}`);
-        const body = encodeURIComponent(
-            `Name: ${formData.name}\n` +
-            `---------------------------\n` +
-            `Message:\n${formData.message}`,
-        );
+function ContactDetail({ icon, label, value, href }) {
+    return (
+        <div className="flex gap-3 py-4">
+            {createElement(icon, { size: 19, "aria-hidden": true, className: "mt-1 shrink-0 text-primary-dark" })}
+            <div className="min-w-0">
+                <dt className="text-sm font-semibold text-slate-900">{label}</dt>
+                <dd className="mt-1 break-words text-sm leading-relaxed text-slate-700">
+                    {href ? <a href={href} className="underline decoration-primary/50 underline-offset-4 hover:decoration-current">{value}</a> : value}
+                </dd>
+            </div>
+        </div>
+    );
+}
 
-        const gmailUrl =
-            `https://mail.google.com/mail/?view=cm&fs=1` +
-            `&to=${businessEmail}&su=${subject}&body=${body}`;
+export default function ContactPage() {
+    const { data } = useGetHomePage();
+    const contact = data?.sections?.find(section => section.type === "footer")?.config?.contact;
+    const email = contact?.email?.trim() || "contact@zadapharmacy.com";
+    const phone = contact?.phone?.replace(/[^+\d]/g, "");
+    const [form, setForm] = useState(emptyForm);
+    const [error, setError] = useState("");
+    const [sent, setSent] = useState(false);
+    const request = useRef(null);
+    const { pending, run } = usePendingActions();
+    const busy = Boolean(pending.send);
 
-        window.open(gmailUrl, "_blank", "noopener,noreferrer");
+    const submit = (event) => {
+        event.preventDefault();
+        if (sent) return;
+        void run("send", "Sending…", async () => {
+            setError("");
+            const payload = Object.fromEntries(Object.entries(form).map(([key, value]) => [key, value.trim()]));
+            const snapshot = JSON.stringify(payload);
+            try {
+                if (request.current?.snapshot !== snapshot) {
+                    request.current = { snapshot, key: crypto.randomUUID() };
+                }
+                await apiClient.post("/contact-enquiries", payload, {
+                    headers: { "Idempotency-Key": request.current.key },
+                    withCredentials: false,
+                });
+                setForm(emptyForm);
+                setSent(true);
+                request.current = null;
+            } catch (failure) {
+                setError(failure.response?.data?.message || "We couldn’t confirm your message was received. Please try again.");
+            }
+        });
     };
 
     return (
-        <div className="min-h-screen bg-gray-50 text-gray-900">
-            <main className="site-shell py-8">
-                <div className="mb-8 pb-4 border-b border-gray-200">
-                    <h1 className="text-3xl md:text-4xl font-semibold text-gray-900">
-                        Get In Touch
-                    </h1>
-                    <p className="text-gray-600 mt-2">We'd love to hear from you</p>
-                </div>
+        <div className="site-shell py-8 sm:py-12 lg:py-16">
+            <header className="rounded-2xl bg-primary-dark px-6 py-8 text-white sm:px-10 sm:py-11">
+                <h1 className="font-display text-4xl font-semibold tracking-tight text-white sm:text-5xl">Contact us</h1>
+                <p className="mt-3 max-w-xl text-sm leading-relaxed text-primary-pale sm:text-base">
+                    Have a question about an order, delivery, or Zada Pharmacy? Send a message to our team.
+                </p>
+            </header>
 
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                    <div className="lg:col-span-5 space-y-4">
-                        <div className="bg-white p-5 rounded-lg border border-gray-200">
-                            <h3 className="text-sm font-semibold text-gray-900 mb-4 pb-3 border-b border-gray-100">
-                                Contact Information
-                            </h3>
-                            <div className="space-y-4">
-                                <div className="flex items-start gap-4 group">
-                                    <div className="w-10 h-10 bg-gray-100 rounded-lg flex items-center justify-center text-gray-600 group-hover:bg-blue-600 group-hover:text-white transition-colors flex-shrink-0">
-                                        <MapPin size={18} />
-                                    </div>
-                                    <div>
-                                        <span className="text-xs font-medium text-gray-500 block mb-1">
-                                            Location
-                                        </span>
-                                        <span className="text-sm text-gray-900">
-                                            Fazal Shah Mitha Khel Bannu, KP
-                                            Pakistan
-                                        </span>
-                                    </div>
-                                </div>
-                                <div className="flex items-start gap-4 group">
-                                    <div className="w-10 h-10 bg-gray-100 rounded-lg flex items-center justify-center text-gray-600 group-hover:bg-blue-600 group-hover:text-white transition-colors flex-shrink-0">
-                                        <Phone size={18} />
-                                    </div>
-                                    <div>
-                                        <span className="text-xs font-medium text-gray-500 block mb-1">
-                                            WhatsApp
-                                        </span>
-                                        <span className="text-sm text-gray-900">
-                                            +92 332 8753452
-                                        </span>
-                                    </div>
-                                </div>
-                                <div className="flex items-start gap-4 group">
-                                    <div className="w-10 h-10 bg-gray-100 rounded-lg flex items-center justify-center text-gray-600 group-hover:bg-blue-600 group-hover:text-white transition-colors flex-shrink-0">
-                                        <Mail size={18} />
-                                    </div>
-                                    <div>
-                                        <span className="text-xs font-medium text-gray-500 block mb-1">
-                                            Email
-                                        </span>
-                                        <span className="text-sm text-blue-600 break-all">
-                                            faizullahofficial0@gmail.com
-                                        </span>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div className="border border-gray-200 bg-gray-900 py-3 px-5 rounded-lg flex justify-between items-center text-white">
-                            <span className="text-sm font-medium text-gray-300">
-                                Follow Us
-                            </span>
-                            <div className="flex gap-4">
-                                <Instagram
-                                    size={18}
-                                    className="hover:text-blue-400 cursor-pointer transition-colors"
-                                />
-                                <Twitter
-                                    size={18}
-                                    className="hover:text-blue-400 cursor-pointer transition-colors"
-                                />
-                                <Facebook
-                                    size={18}
-                                    className="hover:text-blue-400 cursor-pointer transition-colors"
-                                />
-                            </div>
-                        </div>
+            <div className="mt-7 grid items-start gap-7 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] lg:gap-9">
+                <section className="min-w-0 rounded-2xl border border-ui-light bg-white p-5 sm:p-7" aria-labelledby="contact-form-title">
+                    <h2 id="contact-form-title" className="text-xl font-bold">Send us a message</h2>
+                    <div role="status" className={sent ? "mt-5 rounded-xl bg-primary-pale p-4 text-primary-dark" : "sr-only"}>
+                        {sent && <>
+                            <p className="flex items-center gap-2 font-bold"><CheckCircle2 size={20} aria-hidden="true" /> Message received</p>
+                            <p className="mt-1 text-sm">Our team can reply to the email address you provided.</p>
+                        </>}
+                        {busy && !sent && "Sending your message…"}
                     </div>
-
-                    <div className="lg:col-span-7">
-                        <div className="bg-white p-5 rounded-lg border border-gray-200">
-                            <div className="flex items-center gap-3 mb-6">
-                                <div className="w-10 h-10 bg-blue-600 rounded-lg flex items-center justify-center">
-                                    <Mail className="text-white" size={20} />
-                                </div>
-                                <div>
-                                    <h2 className="text-xl font-semibold text-gray-900">
-                                        Send us a Message
-                                    </h2>
-                                    <p className="text-sm text-gray-500">
-                                        We'll get back to you soon
-                                    </p>
-                                </div>
-                            </div>
-
-                            <form onSubmit={handleSendEmail} className="space-y-4">
-                                <FormField className="space-y-1.5">
-                                    <FieldLabel className="text-sm font-medium text-gray-700">
-                                        Your Name
-                                    </FieldLabel>
-                                    <FieldControl
-                                        type="text"
-                                        required
-                                        value={formData.name}
-                                        onChange={(e) =>
-                                            setFormData({
-                                                ...formData,
-                                                name: e.target.value,
-                                            })
-                                        }
-                                        placeholder="Enter your full name"
-                                        className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-900 placeholder-gray-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
-                                    />
-                                </FormField>
-
-                                <FormField className="space-y-1.5">
-                                    <FieldLabel className="text-sm font-medium text-gray-700">
-                                        Message
-                                    </FieldLabel>
-                                    <FieldControl as="textarea"
-                                        required
-                                        rows={5}
-                                        value={formData.message}
-                                        onChange={(e) =>
-                                            setFormData({
-                                                ...formData,
-                                                message: e.target.value,
-                                            })
-                                        }
-                                        placeholder="How can we help you?"
-                                        className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-900 placeholder-gray-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all resize-none"
-                                    />
-                                </FormField>
-                                <button
-                                    type="submit"
-                                    className="w-full py-2.5 bg-blue-600 text-white rounded-lg font-medium text-sm hover:bg-blue-700 transition-colors flex items-center justify-center gap-2"
-                                >
-                                    Send via Gmail
-                                    <ArrowRight size={16} />
-                                </button>
+                    {sent ? (
+                        <Button variant="outline" className="mt-5" onClick={() => setSent(false)}>Send another message</Button>
+                    ) : (
+                        <>
+                            <p className="mt-1 text-sm leading-relaxed text-slate-600">Include your order number if relevant. Keep passwords, payment details, and medical information out of this form.</p>
+                            <form onSubmit={submit} className="mt-5" aria-busy={busy}>
+                                <fieldset disabled={busy} className="grid min-w-0 gap-4 sm:grid-cols-2">
+                                    {fields.map(({ name, label, ...props }, index) => (
+                                        <FormField key={name} className={index > 1 ? "min-w-0 sm:col-span-2" : "min-w-0"}>
+                                            <FieldLabel className="mb-1.5 block text-sm font-semibold text-slate-800">{label}</FieldLabel>
+                                            <FieldControl
+                                                {...props}
+                                                name={name}
+                                                required
+                                                value={form[name]}
+                                                onChange={event => setForm(current => ({ ...current, [name]: event.target.value }))}
+                                                className="block min-h-11 w-full resize-y rounded-xl border border-gray-300 bg-surface px-3 py-2.5 text-base text-slate-900 placeholder:text-slate-500 focus-visible:border-primary-dark focus-visible:outline-2 focus-visible:outline-primary-dark sm:text-sm"
+                                            />
+                                        </FormField>
+                                    ))}
+                                </fieldset>
+                                {error && <p role="alert" className="mt-4 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800">{error}</p>}
+                                <Button type="submit" loading={busy} className="mt-5 w-full bg-primary-dark! hover:bg-[#173923]! sm:w-auto sm:min-w-44">
+                                    {!busy && <Send size={16} aria-hidden="true" />} {busy ? pending.send : "Send message"}
+                                </Button>
                             </form>
-                        </div>
-                    </div>
-                </div>
-            </main>
-
-            <footer className="px-6 md:px-12 py-8 border-t border-gray-200 bg-white mt-12">
-                <div className="site-shell flex flex-col md:flex-row justify-between items-center gap-6">
-                    <div className="flex flex-col items-center md:items-start gap-2">
-                        <div className="text-xl font-semibold text-gray-900">
-                            Registry
-                        </div>
-                        <p className="text-xs text-gray-500">
-                            © 2024 System Registry. All rights reserved.
-                        </p>
-                    </div>
-                    <div className="flex gap-6 text-sm text-gray-600">
-                        <a
-                            href="#"
-                            className="hover:text-blue-600 transition-colors"
-                        >
-                            Privacy
-                        </a>
-                        <a
-                            href="#"
-                            className="hover:text-blue-600 transition-colors"
-                        >
-                            Security
-                        </a>
-                        <a
-                            href="#"
-                            className="hover:text-blue-600 transition-colors"
-                        >
-                            Status
-                        </a>
-                    </div>
-                </div>
-            </footer>
+                        </>
+                    )}
+                </section>
+                <aside className="rounded-2xl border border-ui-light bg-white p-5 sm:p-6" aria-labelledby="contact-details-title">
+                    <h2 id="contact-details-title" className="text-lg font-bold">Contact details</h2>
+                    <dl className="mt-2 divide-y divide-ui-light">
+                        <ContactDetail icon={Mail} label="Email" value={email} href={`mailto:${encodeURIComponent(email).replace("%40", "@")}`} />
+                        {phone && <ContactDetail icon={Phone} label="Call us" value={contact.phone} href={`tel:${phone}`} />}
+                        {contact?.address && <ContactDetail icon={MapPin} label="Visit us" value={contact.address} />}
+                    </dl>
+                    <Link to="/upload-prescription" className="mt-3 flex items-center gap-3 rounded-xl bg-primary-pale px-4 py-3 text-sm font-bold text-primary-dark hover:underline focus-visible:outline-2 focus-visible:outline-primary-dark">
+                        <FileText size={18} aria-hidden="true" />
+                        Upload a prescription
+                        <ArrowUpRight size={16} className="ml-auto shrink-0" aria-hidden="true" />
+                    </Link>
+                </aside>
+            </div>
         </div>
     );
-};
-
-export default ContactPage;
+}

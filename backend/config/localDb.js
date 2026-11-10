@@ -16,6 +16,7 @@ import vendorSchema from "../models/vendor.model.js";
 import staffSchema from "../models/staff.model.js";
 import smsTemplateSchema from "../models/smsTemplate.model.js";
 import smsAttemptSchema from "../models/smsAttempt.model.js";
+import contactEnquirySchema from "../models/contactEnquiry.model.js";
 
 let connectionPromise = null;
 let localDbConnection = null;
@@ -35,6 +36,7 @@ let localVendorModel;
 let localStaffModel;
 let localSmsTemplateModel;
 let localSmsAttemptModel;
+let localContactEnquiryModel;
 
 export const connectToDB = async () => {
     if (connectionPromise) return connectionPromise;
@@ -85,6 +87,7 @@ export const connectToDB = async () => {
             localStaffModel = localDbConnection.model("Staff", staffSchema);
             localSmsTemplateModel = localDbConnection.model("SmsTemplate", smsTemplateSchema);
             localSmsAttemptModel = localDbConnection.model("SmsAttempt", smsAttemptSchema);
+            localContactEnquiryModel = localDbConnection.model("ContactEnquiry", contactEnquirySchema);
 
             return localDbConnection;
         } catch (error) {
@@ -113,3 +116,4 @@ export const getLocalVendorModel = () => localVendorModel || null;
 export const getLocalStaffModel = () => localStaffModel || null;
 export const getLocalSmsTemplateModel = () => localSmsTemplateModel || null;
 export const getLocalSmsAttemptModel = () => localSmsAttemptModel || null;
+export const getLocalContactEnquiryModel = () => localContactEnquiryModel || null;

@@ -23,6 +23,7 @@ import homePageRouter from "./routers/homePage.router.js";
 import vendorRouter from "./routers/vendor.router.js";
 import staffRouter from "./routers/staff.router.js";
 import smsTemplateRouter from "./routers/smsTemplate.router.js";
+import contactEnquiryRouter from "./routers/contactEnquiry.router.js";
 
 import { errorHandler } from "./middlewares/ErrorHandler.js";
 import cookieParser from "cookie-parser";
@@ -90,6 +91,7 @@ app.use("/api/homepage", homePageRouter);
 app.use("/api/vendors", vendorRouter);
 app.use("/api/staff", staffRouter);
 app.use("/api/sms-templates", smsTemplateRouter);
+app.use("/api/contact-enquiries", contactEnquiryRouter);
 
 app.use("/api/business", businessRouter);
 
