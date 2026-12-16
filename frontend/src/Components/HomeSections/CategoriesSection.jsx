@@ -1,15 +1,17 @@
 import { Link } from "react-router-dom";
+import { ArrowRight } from "lucide-react";
 import SectionHeader from "./SectionHeader";
 import { getImageUrl, handleImageError } from "../../utils/imageHelper";
 
 const CategoriesSection = ({ config, categories }) => {
+    const hasCustomAction = Boolean(config.ctaText && config.ctaLink && config.ctaLink !== "/categories");
     return (
         <section className="site-shell mt-12">
             <SectionHeader
                 title={config.title}
                 subtitle={config.subtitle}
-                cta={config.ctaText}
-                ctaPath={config.ctaLink}
+                cta={hasCustomAction ? config.ctaText : "View all categories"}
+                ctaPath={hasCustomAction ? config.ctaLink : "/categories"}
             />
 
             <div className="grid grid-cols-4 sm:grid-cols-4 md:grid-cols-7 gap-3 sm:gap-4">
@@ -54,6 +56,13 @@ const CategoriesSection = ({ config, categories }) => {
                     );
                 })}
             </div>
+            {hasCustomAction && (
+                <div className="mt-3 flex justify-end">
+                    <Link to="/categories" className="inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm font-semibold text-primary-dark hover:bg-primary-pale focus-visible:outline-2 focus-visible:outline-primary-dark">
+                        View all categories <ArrowRight size={15} aria-hidden="true" />
+                    </Link>
+                </div>
+            )}
         </section>
     );
 };

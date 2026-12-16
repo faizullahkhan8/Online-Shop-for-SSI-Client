@@ -3,16 +3,16 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import apiClient from "../apiClient.js";
 
 // ─── Get Home Page Config (public) ───────────────────────────────────────────
-export const useGetHomePage = () => {
+export const useGetHomePage = (view = "storefront") => {
     const { data, isLoading: loading, error, refetch } = useQuery({
-        queryKey: ["homepage"],
+        queryKey: ["homepage", view],
         queryFn: async () => {
-            const res = await apiClient.get("/homepage");
+            const res = await apiClient.get("/homepage", { params: { view } });
             return res.data; // Return the entire response
         }
     });
 
-    // Provide a backwards-compatible getHomePage function for existing calls 
+    // Provide a backwards-compatible getHomePage function for existing calls
     // that expect a promise resolving to { sections: [] }
     const getHomePage = async () => {
         const result = await refetch();
@@ -23,10 +23,25 @@ export const useGetHomePage = () => {
     return { getHomePage, loading, data, error };
 };
 
+export const useFeaturedProduct = (productId) => useQuery({
+    queryKey: ["homepage", "featured-product", productId],
+    enabled: Boolean(productId),
+    staleTime: 30_000,
+    refetchOnWindowFocus: true,
+    retry: 1,
+    queryFn: async ({ signal }) => {
+        const { data } = await apiClient.get("/homepage/product-cards", {
+            params: { ids: productId, view: "featured" },
+            signal,
+        });
+        return data.products[0] ?? null;
+    },
+});
+
 // ─── Update Home Page Config (admin) ─────────────────────────────────────────
 export const useUpdateHomePage = () => {
     const queryClient = useQueryClient();
-    
+
     const mutation = useMutation({
         mutationFn: async (sections) => {
             const res = await apiClient.put("/homepage", { sections });
@@ -65,19 +80,22 @@ export const useResetHomePage = () => {
     return { resetHomePage, loading: mutation.isPending };
 };
 
+export async function uploadHomePageImage(file) {
+    const form = new FormData();
+    form.append("image", file);
+    const response = await apiClient.post("/homepage/upload-image", form, {
+        headers: { "Content-Type": "multipart/form-data" },
+    });
+    return response.data;
+}
+
 export const useUploadHomePageImage = () => {
     const [loading, setLoading] = useState(false);
 
     const uploadImage = async (file) => {
         setLoading(true);
         try {
-            const formData = new FormData();
-            formData.append("image", file);
-            
-            const res = await apiClient.post("/homepage/upload-image", formData, {
-                headers: { "Content-Type": "multipart/form-data" }
-            });
-            return res.data;
+            return await uploadHomePageImage(file);
         } catch (error) {
             console.error("Error uploading image:", error);
             return null;

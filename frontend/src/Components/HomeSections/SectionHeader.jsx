@@ -1,3 +1,4 @@
+import { requiresCategoryRedirect } from "../../utils/categoryPath";
 import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
 
@@ -19,6 +20,7 @@ const SectionHeader = ({ title, subtitle, cta, ctaPath }) => (
         {cta && (
             <Link
                 to={ctaPath || "/products"}
+                reloadDocument={requiresCategoryRedirect(ctaPath)}
                 className="flex items-center gap-1.5 text-xs font-bold text-primary hover:text-primary-dark uppercase tracking-[0.14em] transition-colors group"
             >
                 {cta}

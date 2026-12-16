@@ -68,7 +68,7 @@ const Header = () => {
     const [selectedCategory, setSelectedCategory] = useState("all");
     const { data: categoriesData } = useGetAllCategories();
     const { data: menuData } = useGetMenus();
-    const { data: homePageData } = useGetHomePage();
+    const { data: homePageData } = useGetHomePage("chrome");
     const [topBarConfig, setTopBarConfig] = useState(null);
 
     const cartItems = useSelector((state) => state.cart.items || []);

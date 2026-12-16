@@ -1,3 +1,4 @@
+import { categoryPath, requiresCategoryRedirect } from "../../utils/categoryPath";
 import {
     ArrowUpRight, Clock, Facebook, HeartPulse, HelpCircle, Instagram,
     Linkedin, Link as LinkIcon, Mail, MapPin, PhoneCall, RotateCcw,
@@ -28,7 +29,7 @@ const ColumnHeading = ({ children }) => (
 );
 
 const Footer = ({ previewSections }) => {
-    const { data } = useGetHomePage();
+    const { data } = useGetHomePage("chrome");
     const { data: categoryData } = useGetAllCategories();
     const sections = previewSections || data?.sections || [];
     const footerSection = sections.find((section) => section.type === "footer");
@@ -38,7 +39,7 @@ const Footer = ({ previewSections }) => {
     const config = footerSection.config || {};
     const contact = config.contact || {};
     const socialLinks = (config.socialLinks || []).filter(social => typeof social.url === "string" && /^https:\/\//.test(social.url));
-    const categoryLinks = config.categoriesLinks?.length ? config.categoriesLinks : (categoryData?.categories || []).filter(category => !category.parentId && category.isActive !== false).map(category => ({ name: category.name, path: `/products?category=${category._id}` }));
+    const categoryLinks = config.categoriesLinks?.length ? config.categoriesLinks : (categoryData?.categories || []).filter(category => !category.parentId && category.isActive !== false).map(category => ({ name: category.name, path: categoryPath(category) }));
     const phoneHref = contact.phone?.replace(/[^+\d]/g, "") || "";
 
     return (

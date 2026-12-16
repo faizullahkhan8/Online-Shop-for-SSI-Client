@@ -30,7 +30,7 @@ function ContactDetail({ icon, label, value, href }) {
 }
 
 export default function ContactPage() {
-    const { data } = useGetHomePage();
+    const { data } = useGetHomePage("chrome");
     const contact = data?.sections?.find(section => section.type === "footer")?.config?.contact;
     const email = contact?.email?.trim() || "contact@zadapharmacy.com";
     const phone = contact?.phone?.replace(/[^+\d]/g, "");

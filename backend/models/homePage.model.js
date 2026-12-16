@@ -40,6 +40,7 @@ const homePageSchema = new Schema(
                         "mid_banners",
                         "single_mid_banner",
                         "featured_category",
+                        "featured_product",
                         "conditions",
                         "testimonials",
                         "app_download",

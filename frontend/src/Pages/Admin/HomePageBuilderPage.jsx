@@ -6,17 +6,21 @@ import { toast } from "react-toastify";
 import HeroManager from "../../Components/Admin/HeroManager";
 import {
     Eye, EyeOff, GripVertical, Save, RotateCcw, Plus, X, ChevronDown, ChevronUp,
-    Shield, Truck, Phone, CheckCircle, Users, Clock, Package, Star, Zap,
+    Shield, Truck, Phone, CheckCircle, Users, Clock, Star, Zap,
     LayoutTemplate, Settings2, Trash2, Copy, ToggleLeft, ToggleRight,
     ArrowUp, ArrowDown, Loader2, ExternalLink
 } from "lucide-react";
-import { useGetHomePage, useUpdateHomePage, useResetHomePage, useUploadHomePageImage } from "../../api/hooks/homePage.api.js";
+import { useCollections } from "../../api/hooks/collection.api";
+import { useFeaturedProduct, useGetHomePage, useUpdateHomePage, useResetHomePage, useUploadHomePageImage } from "../../api/hooks/homePage.api.js";
 import { useGetAllVendors } from "../../api/hooks/vendor.api.js";
+import { useGetAllCategories } from "../../api/hooks/category.api.js";
+import { categoryOptions } from "../../utils/catalogFilters.js";
 import { useNavigate } from "react-router-dom";
 import HomePage from "../HomePage";
 import Footer from "../../Components/Home/Footer";
 import ProductSelector from "../../Components/Admin/ProductSelector";
-import { getImageUrl } from "../../utils/imageHelper";
+import SingleMidBannerImageField from "../../Components/Admin/SingleMidBannerImageField";
+import { getImageUrl, handleImageError } from "../../utils/imageHelper";
 
 /* ─── Section Type Meta ────────────────────────────────────────────────── */
 const SECTION_META = {
@@ -34,6 +38,7 @@ const SECTION_META = {
     mid_banners: { label: "Mid Banners (Double)", icon: "🌟", color: "bg-cyan-100 text-cyan-700", category: "Banner" },
     single_mid_banner: { label: "Single Mid Banner", icon: "🌠", color: "bg-indigo-100 text-indigo-700", category: "Banner" },
     featured_category: { label: "Featured Category", icon: "🗂️", color: "bg-rose-100 text-rose-700", category: "Banner" },
+    featured_product: { label: "Featured Product", icon: "⭐", color: "bg-green-100 text-green-700", category: "Content" },
     conditions: { label: "Care by Condition", icon: "🏥", color: "bg-primary-light text-primary-dark", category: "Content" },
     testimonials: { label: "Testimonials", icon: "⭐", color: "bg-amber-100 text-amber-700", category: "Content" },
     top_micro_bar: { label: "Top Micro Bar (Header)", icon: "☎️", color: "bg-teal-100 text-teal-700", category: "Banner" },
@@ -67,6 +72,7 @@ const SECTION_DEFAULTS = {
     mid_banners: { config: { banners: [{ badge: "Category", title: "Banner Title", desc: "Description.", ctaText: "Shop Now", ctaLink: "/products", bgFrom: "#1B3B5F", bgTo: "#2B5B8F", badgeColor: "#BAE6FD" }, { badge: "Category", title: "Banner Title 2", desc: "Description.", ctaText: "Shop Now", ctaLink: "/products", bgFrom: "#5B2A36", bgTo: "#8C3A4F", badgeColor: "#FECACA" }] } },
     single_mid_banner: { config: { badge: "Special Offer", title: "Full Width Banner", desc: "Great for big announcements.", ctaText: "Shop Now", ctaLink: "/products", bgFrom: "#1e4d28", bgTo: "#4d8d3a", badgeColor: "#dcfce7", image: "", imagekitFileId: "" } },
     featured_category: { config: { badge: "Featured", title: "Category Title", desc: "Description here.", ctaText: "Shop Now", ctaLink: "/products", bgColor: "#1E3A5F", image: "" } },
+    featured_product: { config: { productId: "", badge: "Featured Product", shortDescription: "" } },
     conditions: { config: { title: "Care By Condition", subtitle: "Health Concerns", conditions: [{ name: "Condition Name", desc: "Description", icon: "Activity", image: "", imagekitFileId: "", link: "/products" }] } },
     testimonials: { config: { title: "What Our Customers Say", subtitle: "Reviews", testimonials: [{ name: "Customer Name", rating: 5, comment: "Great service!", city: "Karachi" }] } },
     app_download: { config: { title: "Download & Get\n10% Off", subtitle: "Track orders, set reminders.", appStoreLink: "#", playStoreLink: "#", qrCodeLink: "", rating: "4.9", reviewCount: "50K+" } },
@@ -158,11 +164,11 @@ const NumberField = ({ label, value, onChange, min, max }) => (
     </FormField>
 );
 
-const SelectField = ({ label, value, onChange, options }) => (
-    <FormField className="mb-4">
+const SelectField = ({ label, value, onChange, options, disabled, hint }) => (
+    <FormField className="mb-4" hint={hint}>
         <FieldLabel className="block text-xs font-semibold text-gray-600 mb-1.5">{label}</FieldLabel>
-        <FieldControl as="select" value={value || ""} onChange={e => onChange(e.target.value)}
-            className="w-full text-sm border-2 border-gray-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-4 focus:ring-primary-pale focus:border-primary transition-all bg-white">
+        <FieldControl as="select" value={value || ""} onChange={e => onChange(e.target.value)} disabled={disabled}
+            className="w-full text-sm border-2 border-gray-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-4 focus:ring-primary-pale focus:border-primary transition-all bg-white disabled:bg-gray-50">
             {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
         </FieldControl>
     </FormField>
@@ -290,15 +296,133 @@ const SectionDivider = ({ label }) => (
     </div>
 );
 
+function GridCollectionField({ value, onChange }) {
+    const { data, isPending, isError } = useCollections();
+    const choices = (data?.collections || []).map(collection => ({ value: collection._id, label: collection.title }));
+    const unavailable = value && !choices.some(option => option.value === value);
+    return <SelectField label="Collection source" value={value} onChange={onChange}
+        options={[{ value: "", label: "Manual or automatic products" },
+            ...(unavailable ? [{ value, label: "Saved collection unavailable" }] : []), ...choices]}
+        hint={isPending ? "Loading collections…" : isError ? "Could not load collections." : unavailable
+            ? "This grid stays hidden until the collection is discoverable or you choose another source."
+            : "Choose a discoverable collection to use its saved product order."} />;
+}
+
+function GridCategoryField({ value, onChange }) {
+    const { data, loading, error } = useGetAllCategories();
+    const choices = categoryOptions((data?.categories || []).filter(category => category.isActive !== false).map(category => ({
+        value: category._id,
+        label: category.name,
+        parentId: category.parentId?._id || category.parentId,
+    })));
+    const options = [{ value: "", label: "All categories" }, ...choices.map(choice => ({
+        value: choice.value,
+        label: "\u00a0\u00a0".repeat(Math.min(choice.depth, 5)) + choice.label,
+    }))];
+    if (value && !options.some(option => option.value === value)) {
+        options.push({ value, label: "Saved category" });
+    }
+    const disabled = loading || Boolean(error && !data);
+    return <SelectField label="Product category" value={value} onChange={onChange} options={options} disabled={disabled}
+        hint={loading ? "Loading categories..." : disabled ? "Categories could not load. Reopen the builder to try again."
+            : "Includes subcategories. Applies when the grid uses its automatic source."} />;
+}
+
+function SelectedProductsField({ products, onChange, fallbackText }) {
+    const [pickerOpen, setPickerOpen] = useState(false);
+    const selected = Array.isArray(products) ? products.filter(product => product?._id) : [];
+
+    return (
+        <div>
+            <SectionDivider label={`Selected Products (${selected.length})`} />
+            {selected.length > 0 ? (
+                <ul className="mb-3 grid gap-2">
+                    {selected.map(product => (
+                        <li key={product._id} className="flex min-w-0 items-center gap-3 rounded-xl border border-gray-200 bg-white p-2">
+                            <img src={getImageUrl(product.image || product.images?.[0]?.url, "product")}
+                                onError={event => handleImageError(event, "product")} alt="" loading="lazy"
+                                className="size-10 shrink-0 rounded-md bg-gray-50 object-contain" />
+                            <div className="min-w-0 flex-1">
+                                <p className="line-clamp-2 text-xs font-semibold text-gray-900">{product.name}</p>
+                                <p className="mt-0.5 text-xs text-gray-600">PKR {product.price?.toLocaleString()}</p>
+                            </div>
+                            <button type="button" aria-label={`Remove ${product.name}`}
+                                onClick={() => onChange(selected.filter(item => item._id !== product._id))}
+                                className="grid size-11 shrink-0 place-items-center rounded-lg text-gray-500 hover:bg-red-50 hover:text-red-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-dark">
+                                <Trash2 size={16} aria-hidden="true" />
+                            </button>
+                        </li>
+                    ))}
+                </ul>
+            ) : (
+                <p className="mb-3 rounded-xl border border-dashed border-gray-300 bg-gray-50 p-3 text-sm text-gray-600">
+                    {fallbackText}
+                </p>
+            )}
+            <button type="button" onClick={() => setPickerOpen(open => !open)} aria-expanded={pickerOpen}
+                className="mb-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-primary/40 text-sm font-semibold text-primary-dark hover:bg-primary-pale focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-dark">
+                <Plus size={16} aria-hidden="true" />
+                {pickerOpen ? "Hide Product Picker" : "Add Products"}
+            </button>
+            {pickerOpen && <ProductSelector selectedProducts={selected} onChange={onChange} />}
+        </div>
+    );
+}
+
+function FeaturedProductFields({ config, set }) {
+    const { productId, badge, shortDescription } = config;
+    const [pickerOpen, setPickerOpen] = useState(false);
+    const { data: product, isLoading, isError, refetch } = useFeaturedProduct(productId);
+    const inputClass = "w-full rounded-xl border-2 border-gray-200 px-3 py-2 text-sm focus:border-primary focus:outline-none focus:ring-4 focus:ring-primary-pale";
+
+    return (
+        <div className="space-y-4">
+            <div>
+                <p className="mb-2 text-xs font-semibold text-gray-600">Catalog product</p>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-200 bg-gray-50 p-3">
+                    <p role="status" className="min-w-0 break-words text-sm text-gray-700">
+                        {!productId ? "Choose one product to display on the homepage." :
+                            isError ? "Could not load the selected product." :
+                            isLoading ? "Loading selected product…" :
+                            product?.name || "This product is unavailable. Choose a replacement."}
+                    </p>
+                    {isError && <button type="button" onClick={() => refetch()}
+                        className="min-h-11 text-sm font-semibold text-primary-dark underline">Retry</button>}
+                    {productId && <button type="button" onClick={() => set("productId", "")}
+                        className="min-h-11 text-sm font-semibold text-gray-600 underline">Clear selection</button>}
+                </div>
+                <button type="button" onClick={() => setPickerOpen(open => !open)} aria-expanded={pickerOpen}
+                    className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-primary/40 text-sm font-semibold text-primary-dark hover:bg-primary-pale focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-dark">
+                    <Plus size={16} aria-hidden="true" />
+                    {pickerOpen ? "Hide Product Picker" : productId ? "Change Product" : "Select Product"}
+                </button>
+                {pickerOpen && (
+                    <ProductSelector multiple={false} selectedProducts={productId ? [{ _id: productId }] : []}
+                        onChange={selected => set("productId", selected[0]?._id || "")} />
+                )}
+            </div>
+            <FormField>
+                <FieldLabel className="mb-1.5 block text-xs font-semibold text-gray-600">Badge text (optional)</FieldLabel>
+                <FieldControl type="text" value={badge || ""} maxLength={64} onChange={event => set("badge", event.target.value)}
+                    className={inputClass} />
+            </FormField>
+            <FormField>
+                <FieldLabel className="mb-1.5 block text-xs font-semibold text-gray-600">Short description (optional)</FieldLabel>
+                <FieldControl as="textarea" rows={3} value={shortDescription || ""} maxLength={320}
+                    onChange={event => set("shortDescription", event.target.value)} className={inputClass} />
+            </FormField>
+        </div>
+    );
+}
+
 /* ─── Individual section edit forms ─────────────────────────────────── */
-const EditForm = ({ section, onChange }) => {
+const EditForm = ({ section, onChange, onSingleMidBannerImageChange, onSingleMidBannerUploadState, saving }) => {
     const cfg = section.config || {};
     const set = (key, val) => onChange({ ...section, config: { ...cfg, [key]: val } });
 
     const { data: vendorsData } = useGetAllVendors();
     const [dbVendors, setDbVendors] = useState([]);
     const [brandUI, setBrandUI] = useState({ isOpen: false, tab: "manual", editingManualIdx: null });
-    const [showRibbonPicker, setShowRibbonPicker] = useState(false);
 
     useEffect(() => {
         if (section.type === "brands") {
@@ -415,72 +539,18 @@ const EditForm = ({ section, onChange }) => {
                 </div>
             );
 
-        case "ribbon": {
-            const ribbonProducts = cfg.selectedProducts || [];
+        case "ribbon":
             return (
                 <div>
                     <TextField label="Section Title" value={cfg.title} onChange={v => set("title", v)} />
                     <TextField label="Subtitle" value={cfg.subtitle} onChange={v => set("subtitle", v)} />
                     <TextField label="CTA Text" value={cfg.ctaText} onChange={v => set("ctaText", v)} />
                     <TextField label="CTA Link" value={cfg.ctaLink} onChange={v => set("ctaLink", v)} />
-
-                    <SectionDivider label={`Selected Products (${ribbonProducts.length})`} />
-
-                    {/* Selected products grid */}
-                    {ribbonProducts.length > 0 ? (
-                        <div className="grid grid-cols-2 gap-2 mb-3">
-                            {ribbonProducts.map((p, i) => (
-                                <div key={p._id || i} className="bg-white border-2 border-transparent shadow-sm hover:shadow-md hover:border-primary-light rounded-2xl p-2 flex items-center gap-2 relative group shadow-sm">
-                                    <div className="w-10 h-10 rounded-lg bg-gray-50 border border-gray-100 overflow-hidden shrink-0 p-0.5">
-                                        <img
-                                            src={`${import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT}/${p.image}`}
-                                            alt={p.name}
-                                            className="w-full h-full object-contain"
-                                            onError={e => { e.target.src = "https://placehold.co/80x80/F2F8ED/7ec142?text=P"; }}
-                                        />
-                                    </div>
-                                    <div className="flex-1 min-w-0">
-                                        <p className="text-[10px] font-semibold text-gray-800 line-clamp-2 leading-tight">{p.name}</p>
-                                        <p className="text-[9px] text-primary font-bold mt-0.5">PKR {p.price?.toLocaleString()}</p>
-                                    </div>
-                                    <button aria-label="Delete item"
-                                        onClick={() => set("selectedProducts", ribbonProducts.filter((_, idx) => idx !== i))}
-                                        className="absolute top-1 right-1 p-0.5 bg-red-50 text-red-400 hover:bg-red-100 hover:text-red-600 rounded-md opacity-0 group-hover:opacity-100 transition-opacity"
-                                    >
-                                        <Trash2 size={10} />
-                                    </button>
-                                </div>
-                            ))}
-                        </div>
-                    ) : (
-                        <div className="mb-3 bg-gray-50 border-2 border-dashed border-gray-200 rounded-xl p-4 text-center">
-                            <Package size={22} className="mx-auto mb-1.5 text-gray-300" />
-                            <p className="text-xs text-gray-400 font-medium">No products selected yet.</p>
-                            <p className="text-[10px] text-gray-300 mt-0.5">Click "Add Products" below to pick some.</p>
-                        </div>
-                    )}
-
-                    {/* Toggle picker */}
-                    <button
-                        onClick={() => setShowRibbonPicker(v => !v)}
-                        className="w-full flex items-center justify-center gap-2 py-2 border-2 border-dashed border-primary/30 hover:border-primary text-primary hover:bg-primary/5 rounded-xl text-xs font-bold transition-colors mb-3"
-                    >
-                        <Plus size={14} />
-                        {showRibbonPicker ? "Hide Product Picker" : "Add Products"}
-                    </button>
-
-                    {showRibbonPicker && (
-                        <div className="border-2 border-transparent shadow-sm hover:shadow-md hover:border-primary-light rounded-2xl overflow-hidden mb-2">
-                            <ProductSelector
-                                selectedProducts={ribbonProducts}
-                                onChange={selected => set("selectedProducts", selected)}
-                                multiple={true}
-                            />
-                        </div>
-                    )}
+                    <SelectedProductsField key={section._id || section.order} products={cfg.selectedProducts}
+                        onChange={selected => set("selectedProducts", selected)}
+                        fallbackText="Add products to choose what appears in the ribbon." />
                 </div>
             );
-        }
 
         case "promo_banners":
         case "mid_banners":
@@ -543,14 +613,12 @@ const EditForm = ({ section, onChange }) => {
                     <ColorField label="Badge Color" value={cfg.badgeColor} onChange={v => set("badgeColor", v)} />
                     <ColorField label="Gradient From" value={cfg.bgFrom} onChange={v => set("bgFrom", v)} />
                     <ColorField label="Gradient To" value={cfg.bgTo} onChange={v => set("bgTo", v)} />
-                    <ImageField
-                        label="Full-Width Banner Image (Optional)"
-                        value={cfg.image}
-                        fileId={cfg.imagekitFileId}
-                        recommendedSize="1200 × 350 px"
-                        aspectRatio="3.4:1 (Ultra-wide desktop banner)"
-                        formatHint="WebP, PNG, JPG (Max 2MB)"
-                        onChange={(url, fileId) => { set("image", url); set("imagekitFileId", fileId); }}
+                    <SingleMidBannerImageField
+                        key={section._id}
+                        image={cfg.image}
+                        onChange={onSingleMidBannerImageChange}
+                        onUploadState={onSingleMidBannerUploadState}
+                        saving={saving}
                     />
                 </div>
             );
@@ -599,12 +667,23 @@ const EditForm = ({ section, onChange }) => {
                     <TextField label="Section Title" value={cfg.title} onChange={v => set("title", v)} />
                     <TextField label="Subtitle (badge)" value={cfg.subtitle} onChange={v => set("subtitle", v)} />
                     <TextField label="CTA Button Text" value={cfg.ctaText} onChange={v => set("ctaText", v)} />
-                    <TextField label="CTA Link" value={cfg.ctaLink} onChange={v => set("ctaLink", v)} />
-                    <SelectField label="Product Source" value={cfg.productSource} onChange={v => set("productSource", v)}
-                        options={[{ value: "top_sellers", label: "Top Sellers" }, { value: "featured", label: "Featured" }, { value: "on_sale", label: "On Sale" }, { value: "new_arrivals", label: "New Arrivals" }]} />
-                    <NumberField label="Product Count" value={cfg.productCount} onChange={v => set("productCount", v)} min={2} max={12} />
+                    <GridCollectionField value={cfg.collectionId} onChange={id => set("collectionId", id)} />
+                    {!cfg.collectionId && <>
+                        <TextField label="CTA Link" value={cfg.ctaLink} onChange={v => set("ctaLink", v)} />
+                        <SelectedProductsField key={section._id || section.order} products={cfg.selectedProducts}
+                            onChange={selected => set("selectedProducts", selected)}
+                            fallbackText="This grid uses the automatic source below. Add products to choose the items yourself." />
+                        <SectionDivider label="Automatic Fallback" />
+                        <GridCategoryField value={cfg.categoryId} onChange={categoryId => set("categoryId", categoryId)} />
+                        <SelectField label="Product Source" value={cfg.productSource || "top_sellers"} onChange={v => set("productSource", v)}
+                            options={[{ value: "top_sellers", label: "Top Sellers" }, { value: "featured", label: "Featured" }, { value: "on_sale", label: "On Sale" }, { value: "new_arrivals", label: "New Arrivals" }]} />
+                        <NumberField label="Automatic Product Count" value={cfg.productCount} onChange={v => set("productCount", v)} min={2} max={12} />
+                    </>}
                 </div>
             );
+
+        case "featured_product":
+            return <FeaturedProductFields config={cfg} set={set} />;
 
         case "featured_category":
             return (
@@ -1315,7 +1394,7 @@ const AddSectionModal = ({ onAdd, onClose, existingTypes }) => {
 /* ─── Main Builder Page ──────────────────────────────────────────────── */
 const HomePageBuilderPage = () => {
     const navigate = useNavigate();
-    const { data: homePageData, loading: homePageLoading, error: homePageError } = useGetHomePage();
+    const { data: homePageData, loading: homePageLoading, error: homePageError } = useGetHomePage("editor");
     const { updateHomePage, loading: saving } = useUpdateHomePage();
     const { resetHomePage, loading: resetting } = useResetHomePage();
 
@@ -1382,6 +1461,7 @@ const HomePageBuilderPage = () => {
     }, [homePageData, homePageLoading]);
 
     const [isDirty, setIsDirty] = useState(false);
+    const [pendingBannerUploads, setPendingBannerUploads] = useState(0);
     const [pageLoading, setPageLoading] = useState(true);
     const [dragIdx, setDragIdx] = useState(null);
     const [dragOverIdx, setDragOverIdx] = useState(null);
@@ -1397,6 +1477,15 @@ const HomePageBuilderPage = () => {
         setSections(prev => prev.map((s, i) => i === idx ? updated : s));
         setIsDirty(true);
     }, []);
+
+    const updateSingleMidBannerImage = (id, image, imagekitFileId) => {
+        setSections(previous => previous.map(section => section._id === id && section.type === "single_mid_banner"
+            ? { ...section, config: { ...section.config, image, imagekitFileId } }
+            : section));
+        setIsDirty(true);
+    };
+
+    const trackBannerUpload = started => setPendingBannerUploads(count => count + (started ? 1 : -1));
 
     const toggleVisibility = (idx) => {
         setSections(prev => prev.map((s, i) => i === idx ? { ...s, isVisible: !s.isVisible } : s));
@@ -1423,6 +1512,7 @@ const HomePageBuilderPage = () => {
     const addSection = (type) => {
         const newSection = {
             type,
+            _id: `temp-${Math.random()}`,
             isVisible: true,
             order: sections.length,
             config: SECTION_DEFAULTS[type]?.config || {},
@@ -1433,8 +1523,15 @@ const HomePageBuilderPage = () => {
     };
 
     const handleSave = async () => {
+        if (pendingBannerUploads) return;
         try {
-            const ordered = sections.map((s, i) => ({ ...s, order: i }));
+            const ordered = sections.map((section, order) => {
+                if (section.type !== "products_grid" || !Array.isArray(section.config?.selectedProducts)) {
+                    return { ...section, order };
+                }
+                const selectedProducts = section.config.selectedProducts.filter(product => product?._id).map(({ _id }) => ({ _id }));
+                return { ...section, order, config: { ...section.config, selectedProducts } };
+            });
             await updateHomePage(ordered);
             setIsDirty(false);
             toast.success("✅ Home page saved & published!");
@@ -1522,7 +1619,7 @@ const HomePageBuilderPage = () => {
                         className="flex items-center gap-1.5 text-xs font-semibold text-primary hover:text-primary-dark border border-primary-light bg-primary-pale hover:bg-primary-light px-3 py-1.5 rounded-lg transition-colors">
                         <Plus size={13} /> Add Section
                     </button>
-                    <button onClick={handleSave} disabled={saving || !isDirty}
+                    <button onClick={handleSave} disabled={saving || !isDirty || pendingBannerUploads > 0}
                         className="flex items-center gap-1.5 text-xs font-bold text-white bg-primary hover:bg-primary-dark disabled:bg-gray-300 disabled:cursor-not-allowed px-4 py-1.5 rounded-lg transition-colors shadow-sm">
                         {saving ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
                         {saving ? "Saving..." : "Save & Publish"}
@@ -1639,7 +1736,9 @@ const HomePageBuilderPage = () => {
                             </div>
                             {/* Form body */}
                             <div className="flex-1 overflow-y-auto p-5">
-                                <EditForm section={activeSection} onChange={updated => updateSection(activeIdx, updated)} />
+                                <EditForm section={activeSection} onChange={updated => updateSection(activeIdx, updated)}
+                                    onSingleMidBannerImageChange={(image, fileId) => updateSingleMidBannerImage(activeSection._id, image, fileId)}
+                                    onSingleMidBannerUploadState={trackBannerUpload} saving={saving} />
                             </div>
                         </>
                     ) : (

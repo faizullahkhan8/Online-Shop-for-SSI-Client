@@ -5,7 +5,7 @@ import { useEffect } from "react";
  * `.product-card-enter` elements when they scroll into view.
  * Replaces per-card framer-motion instances (~120KB → 0KB).
  */
-const useScrollReveal = (containerRef, selector = ".product-card-enter") => {
+const useScrollReveal = (containerRef, selector = ".product-card-enter", contentKey) => {
     useEffect(() => {
         const root = containerRef?.current || document;
         const elements = root.querySelectorAll(selector);
@@ -25,7 +25,7 @@ const useScrollReveal = (containerRef, selector = ".product-card-enter") => {
 
         elements.forEach((el) => observer.observe(el));
         return () => observer.disconnect();
-    }, [containerRef, selector]);
+    }, [containerRef, selector, contentKey]);
 };
 
 export default useScrollReveal;

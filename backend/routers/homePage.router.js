@@ -2,6 +2,7 @@ import express from "express";
 import { isAuth, authorize } from "../middlewares/auth.middleware.js";
 import {
     getHomePage,
+    getHomeProductCards,
     updateHomePage,
     resetHomePage,
 } from "../controllers/homePage.controller.js";
@@ -10,7 +11,10 @@ import { upload, imagekitUploadTo } from "../middlewares/multer.middleware.js";
 
 const router = express.Router();
 
+router.get("/", (req, res, next) => req.query.view === "editor" ? next() : next("route"),
+    isAuth, authorize("admin"), getHomePage);
 router.route("/").get(getHomePage).put(isAuth, authorize("admin"), updateHomePage);
+router.get("/product-cards", getHomeProductCards);
 router.route("/reset").delete(isAuth, authorize("admin"), resetHomePage);
 
 import { deleteImageKitFile } from "../utils/DeleteFileImageKit.js";

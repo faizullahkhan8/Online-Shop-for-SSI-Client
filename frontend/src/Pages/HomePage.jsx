@@ -12,7 +12,12 @@ import PromoBanners from "../Components/HomeSections/PromoBanners";
 import PaymentStrip from "../Components/HomeSections/PaymentStrip";
 import RxUploadCta from "../Components/HomeSections/RxUploadCta";
 import FlashSale from "../Components/HomeSections/FlashSale";
-import ProductsGrid from "../Components/HomeSections/ProductsGrid";
+import { categoryPath } from "../utils/categoryPath";
+import ProductsGrid, { CategoryProductsGrid } from "../Components/HomeSections/ProductsGrid";
+import CollectionProductsRail from "../Components/HomeSections/CollectionProductsRail";
+import SelectedProductsRail from "../Components/HomeSections/SelectedProductsRail";
+import FeaturedProductSection from "../Components/HomeSections/FeaturedProductSection";
+import { categoryGridQuery } from "../utils/catalogFilters";
 import MidBanners from "../Components/HomeSections/MidBanners";
 import SingleMidBanner from "../Components/HomeSections/SingleMidBanner";
 import AppDownload from "../Components/HomeSections/AppDownload";
@@ -67,10 +72,10 @@ const HomePage = ({ previewSections = null, activePreviewIdx = null }) => {
     const {
         data: allProductsData,
         loading: productsLoading, error: productsError,
-    } = useGetAllProducts({ limit: 24 });
+    } = useGetAllProducts({ limit: 24, view: "cards" });
     const products = useMemo(() => allProductsData?.products || [], [allProductsData]);
     const { data: categoriesData } = useGetAllCategories();
-    const { data: homePageData, loading: homePageLoading, error: homePageError } = useGetHomePage();
+    const { data: homePageData, loading: homePageLoading, error: homePageError } = useGetHomePage("storefront-rail");
     const [pageConfig, setPageConfig] = useState({});
     const [orderedSections, setOrderedSections] = useState([]);
 
@@ -130,12 +135,7 @@ const HomePage = ({ previewSections = null, activePreviewIdx = null }) => {
                 });
                 setPageConfig(indexed);
 
-                const sorted = [...homePageData.sections].sort((a, b) => a.order - b.order);
-                const orderedKeys = sorted.map(s => ({
-                    type: s.type,
-                    gridVariant: s.config?.gridVariant || ""
-                }));
-                setOrderedSections(orderedKeys);
+                setOrderedSections([...homePageData.sections].sort((a, b) => a.order - b.order));
             } else {
                 setPageConfig({});
                 setOrderedSections([]);
@@ -171,7 +171,7 @@ const HomePage = ({ previewSections = null, activePreviewIdx = null }) => {
                 iconClass: colors[index % colors.length].text,
                 label: colors[index % colors.length].label,
                 border: colors[index % colors.length].border,
-                path: `/products?category=${encodeURIComponent(cat._id)}`
+                path: categoryPath(cat)
             }));
         }
         return [];
@@ -181,11 +181,15 @@ const HomePage = ({ previewSections = null, activePreviewIdx = null }) => {
 
     const sectionsToRender = previewSections || orderedSections;
     const shownProducts = new Set();
-    const uniqueProducts = entries => {
-        if (previewSections) return entries;
-        const result = entries.filter(product => !shownProducts.has(String(product._id || product.id)));
-        result.forEach(product => shownProducts.add(String(product._id || product.id)));
-        return result;
+    const uniqueProducts = (entries, manual = false) => {
+        const sectionProducts = new Set();
+        return entries.filter(product => {
+            const id = String(product._id || product.id);
+            if (sectionProducts.has(id) || (!manual && !previewSections && shownProducts.has(id))) return false;
+            sectionProducts.add(id);
+            shownProducts.add(id);
+            return true;
+        });
     };
 
     if (!previewSections && (homePageLoading || productsLoading)) return <PageLoading variant="home" />;
@@ -196,7 +200,8 @@ const HomePage = ({ previewSections = null, activePreviewIdx = null }) => {
             {sectionsToRender.map((sec, idx) => {
                 const { type } = sec;
                 const gridVariant = sec.gridVariant || sec.config?.gridVariant;
-                if (!isSectionVisible(type, gridVariant)) return null;
+                const usesOwnVisibility = type === "products_grid" || type === "featured_product";
+                if (usesOwnVisibility ? sec.isVisible === false : !isSectionVisible(type, gridVariant)) return null;
 
                 const isActive = activePreviewIdx === idx;
                 const wrapperClass = isActive
@@ -231,17 +236,40 @@ const HomePage = ({ previewSections = null, activePreviewIdx = null }) => {
                         const cfg = getSectionConfig("flash_sale");
                         return <div key={idx}>{wrap(<FlashSale config={cfg} products={uniqueProducts(filterProductsBySource(displayProducts, cfg.productSource, cfg.productCount || 6))} />)}</div>;
                     }
-                    case "products_grid":
-                        if (gridVariant === "standard") {
-                            const cfg = getSectionConfig("products_grid", {}, "standard");
-                            return <div key={idx}>{wrap(<ProductsGrid config={cfg} products={uniqueProducts(filterProductsBySource(displayProducts, cfg.productSource, cfg.productCount || 6))} loading={productsLoading} />)}</div>;
+                    case "products_grid": {
+                        if (gridVariant && gridVariant !== "standard" && gridVariant !== "deals") return null;
+                        const cfg = sec.config || {};
+                        if (cfg.collectionId && previewSections) {
+                            return <div key={sec._id || idx}>{wrap(<CollectionProductsRail config={cfg} />)}</div>;
                         }
-                        if (gridVariant === "deals") {
-                            const cfg = getSectionConfig("products_grid", {}, "deals");
-                            return <div key={idx}>{wrap(<ProductsGrid config={cfg} products={uniqueProducts(filterProductsBySource(displayProducts, cfg.productSource, cfg.productCount || 6))} loading={productsLoading} />)}</div>;
+                        if (cfg.collectionId && !cfg.selectedProductIds?.length) return null;
+                        const selected = Array.isArray(cfg.selectedProducts)
+                            ? cfg.selectedProducts.filter(product => product?._id && product.isArchived !== true)
+                            : [];
+                        const selectedIds = cfg.selectedProductIds || selected.map(product => product._id);
+                        if (selectedIds.length) {
+                            const productIds = uniqueProducts(selectedIds.map(_id => ({ _id })), true).map(product => product._id);
+                            return <div key={sec._id || idx}>{wrap(
+                                <SelectedProductsRail config={cfg} productIds={productIds} />
+                            )}</div>;
                         }
-                        return null;
+                        const query = categoryGridQuery(cfg);
+                        if (query) {
+                            return <div key={sec._id || idx}>{wrap(
+                                <CategoryProductsGrid config={cfg} query={query} preview={Boolean(previewSections)} />
+                            )}</div>;
+                        }
+                        const count = cfg.productCount || 6;
+                        const gridProducts = filterProductsBySource(displayProducts, cfg.productSource, count);
+                        return <div key={sec._id || idx}>{wrap(
+                            <ProductsGrid config={cfg} products={uniqueProducts(gridProducts)}
+                                sliceRange={[0, count]} loading={productsLoading} />
+                        )}</div>;
+                    }
                     case "mid_banners": return <div key={idx}>{wrap(<MidBanners config={getSectionConfig("mid_banners")} />)}</div>;
+                    case "featured_product": return <div key={sec._id || idx}>{wrap(
+                        <FeaturedProductSection config={sec.config} preview={Boolean(previewSections)} />
+                    )}</div>;
                     case "single_mid_banner": return <div key={idx}>{wrap(<SingleMidBanner config={getSectionConfig("single_mid_banner")} />)}</div>;
                     case "app_download": return <div key={idx}>{wrap(<AppDownload config={getSectionConfig("app_download")} />)}</div>;
                     case "featured_category": return <div key={idx}>{wrap(<ProductsGrid config={getSectionConfig("featured_category")} products={uniqueProducts(displayProducts.slice(1, 7))} loading={productsLoading} />)}</div>;

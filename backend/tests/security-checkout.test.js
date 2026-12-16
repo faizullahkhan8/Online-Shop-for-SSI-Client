@@ -759,6 +759,213 @@ describe("P1 and P2 account, shopping, reporting, and socket regressions", { con
         }
     });
 
+    it("filters automatic home grid products by category descendants before ordering and limiting", async () => {
+        const Category = db.getLocalCategoryModel();
+        const parent = await Category.create({ name: "Home grid category" });
+        const child = await Category.create({ name: "Home grid child", parentId: parent._id });
+        const other = await Category.create({ name: "Another grid category" });
+        const Product = db.getLocalProductModel();
+        const common = { price: 100, stock: 5, lowStock: 1 };
+        const [top, featured, newest] = await Product.create([
+            { ...common, name: "Home bestseller", category: child._id, sold: 40, createdAt: new Date("2025-01-01") },
+            { ...common, name: "Featured option", category: parent._id, sold: 1, createdAt: new Date("2025-02-01") },
+            { ...common, name: "Newest home option", category: parent._id, sold: 6, createdAt: new Date("2025-03-01") },
+            { ...common, name: "Unrelated bestseller", category: other._id, sold: 250, createdAt: new Date("2025-04-01") },
+            { ...common, name: "Archived bestseller", category: parent._id, sold: 300, isArchived: true },
+        ]);
+        await Product.collection.updateOne({ _id: featured._id }, { $set: { isFeatured: true } });
+        await db.getLocalPromotionModel().create({ title: "Home fixture discount", type: "OFFER",
+            discountType: "PERCENTAGE", discountValue: 10, startTime: new Date(Date.now() - 60000),
+            endTime: new Date(Date.now() + 60000), status: "ACTIVE", products: [top._id] });
+        const get = (sort, extras = {}) => request("/products/storefront?" + new URLSearchParams({
+            category: String(parent._id), limit: "2", sort, ...extras,
+        }));
+        const best = await get("bestselling");
+        assert.equal(best.status, 200, JSON.stringify(best.body));
+        assert.equal(best.body.totalProducts, 3);
+        assert.deepEqual(best.body.products.map(product => product._id), [top, newest].map(product => String(product._id)));
+        assert.equal((await get("newest")).body.products[0]._id, String(newest._id));
+        assert.equal((await get("featured")).body.products[0]._id, String(featured._id));
+        const sale = await get("newest", { onSale: "true" });
+        assert.deepEqual(sale.body.products.map(product => product._id), [String(top._id)]);
+        const unsoldCategory = await get("bestselling", { category: String(other._id), onSale: "true" });
+        assert.equal(unsoldCategory.body.totalProducts, 0);
+    });
+
+    it("scopes curated collections by visibility and preserves product order across catalog views", async () => {
+        const a = await product();
+        const b = await product(0);
+        const selected = [String(b._id), String(a._id)];
+        const endpoint = "/collections/admin";
+        const settings = { title: "Clinic selection", slug: "clinic-selection-test", description: "A test collection", curator: "Clinic", visibility: "draft", productIds: selected };
+        assert.equal((await request(endpoint, { method: "POST", body: settings })).status, 401);
+        assert.equal((await request(endpoint, { method: "POST", body: settings, cookie: customerAuth.cookie })).status, 401);
+        const create = await request(endpoint, { method: "POST", body: settings, cookie: adminAuth.cookie });
+        assert.equal(create.status, 201, JSON.stringify(create.body));
+        const id = create.body.collection._id;
+        assert.deepEqual(create.body.collection.products.map(item => item._id), selected);
+        assert.equal((await request(endpoint, { method: "POST", body: settings, cookie: adminAuth.cookie })).status, 409);
+        assert.equal((await request(endpoint, { cookie: customerAuth.cookie })).status, 401);
+        assert.equal((await request("/collections/clinic-selection-test")).status, 404);
+        assert.equal((await request("/collections/rail/" + id)).status, 404);
+        assert.equal((await request("/products/storefront?collection=clinic-selection-test")).body.totalProducts, 0);
+        const second = await request(endpoint, { method: "POST", body: { ...settings, slug: "clinic-secondary-test", productIds: [selected[0]] }, cookie: adminAuth.cookie });
+        assert.equal(second.status, 201);
+        assert.equal((await request("/products/admin?summary=true&collection=" + id + "&category=" + a.category + "&stock=in_stock&search=" + encodeURIComponent(a.name), { cookie: adminAuth.cookie })).body.totalProducts, 1);
+
+        const update = (revision, body) => request(endpoint + "/" + id, { method: "PUT", body: { ...settings, revision, ...body }, cookie: adminAuth.cookie });
+        const invalid = await update(0, { visibility: "discoverable", productIds: [selected[0], selected[0]] });
+        assert.equal(invalid.status, 400);
+        assert.equal((await update(0, { visibility: "link" })).status, 200);
+        const shared = await request("/collections/clinic-selection-test");
+        assert.equal(shared.status, 200);
+        assert.deepEqual(shared.body.products.map(item => item._id), selected);
+        assert.ok(!("productIds" in shared.body.collection));
+        const summary = await request("/collections/clinic-selection-test?view=summary");
+        assert.equal(summary.body.collection.title, settings.title);
+        assert.equal(summary.body.products, undefined);
+        assert.ok(!(await request("/collections")).body.collections.some(item => item._id === id));
+        assert.equal((await request("/collections/rail/" + id)).status, 404);
+
+        assert.equal((await update(0, { visibility: "discoverable" })).status, 409);
+        const discoverable = await update(1, { visibility: "discoverable", productIds: selected.slice().reverse() });
+        assert.equal(discoverable.status, 200, JSON.stringify(discoverable.body));
+        assert.ok((await request("/collections")).body.collections.some(item => item._id === id));
+        const search = await request("/products/storefront?facets=true&collection=clinic-selection-test&category=" + a.category);
+        assert.deepEqual(search.body.products.map(item => item._id), [String(a._id)]);
+
+        const section = { type: "products_grid", config: { collectionId: id, selectedProducts: [{ _id: selected[0] }] } };
+        const home = await request("/homepage", { method: "PUT", body: { sections: [section] }, cookie: adminAuth.cookie });
+        assert.equal(home.status, 200);
+        try {
+            const rail = await request("/collections/rail/" + id);
+            const rendered = await request("/homepage?view=storefront-rail");
+            assert.deepEqual(rail.body.rail.productIds, selected.slice().reverse());
+            assert.deepEqual(rendered.body.sections[0].config.selectedProductIds, rail.body.rail.productIds);
+            assert.equal(rendered.body.sections[0].config.ctaLink, "/collections/clinic-selection-test");
+            assert.equal((await request("/homepage?view=storefront")).body.sections.length, 0);
+            await db.getLocalProductModel().updateOne({ _id: b._id }, { $set: { isArchived: true } });
+            assert.deepEqual((await request("/collections/clinic-selection-test")).body.products.map(item => item._id), [String(a._id)]);
+            assert.equal((await update(2, { visibility: "draft" })).status, 200);
+            assert.equal((await request("/homepage?view=storefront-rail")).body.sections.length, 0);
+            const editor = await request("/homepage?view=editor", { cookie: adminAuth.cookie });
+            assert.equal(editor.body.sections[0].config.collectionId, id);
+            assert.equal((await request("/collections/clinic-selection-test")).status, 404);
+            const current = await db.getLocalProductModel().findById(a._id).lean();
+            assert.equal(String(current.category), String(a.category));
+            assert.equal(current.stock, a.stock);
+            assert.equal(current.requiresPrescription, a.requiresPrescription);
+        } finally {
+            await db.getLocalHomePageModel().deleteMany({});
+            await db.getLocalProductCollectionModel().deleteMany({ slug: { $in: [settings.slug, "clinic-secondary-test"] } });
+        }
+    });
+
+    it("preserves product grid selections and hydrates them with current products", async () => {
+        const first = await product();
+        const second = await product();
+        const archived = await product();
+        const pick = item => ({ _id: String(item._id) });
+        const sections = [
+            { type: "products_grid", order: 0, isVisible: true,
+                config: { gridVariant: "standard", selectedProducts: [pick(second), pick(first), pick(archived)] } },
+            { type: "products_grid", order: 1, isVisible: false,
+                config: { gridVariant: "standard", selectedProducts: [pick(first)] } },
+            { type: "products_grid", order: 2, isVisible: true,
+                config: { gridVariant: "deals", productSource: "on_sale", productCount: 8, categoryId: String(second.category) } },
+        ];
+        const save = { method: "PUT", body: { sections } };
+        try {
+            assert.notEqual((await request("/homepage", { ...save, cookie: customerAuth.cookie })).status, 200);
+            assert.equal((await request("/homepage", { ...save, cookie: adminAuth.cookie })).status, 200);
+            const Product = db.getLocalProductModel();
+            await Product.updateOne({ _id: second._id }, { $set: { price: 200, stock: 3 } });
+            await Product.updateOne({ _id: archived._id }, { $set: { isArchived: true } });
+
+            const { status, body } = await request("/homepage");
+            assert.equal(status, 200);
+            const [manual, hidden, automatic] = body.sections;
+            assert.deepEqual(manual.config.selectedProducts.map(pick), [pick(second), pick(first)]);
+            assert.equal(manual.config.selectedProducts[0].price, 200);
+            assert.equal(manual.config.selectedProducts[0].stock, 3);
+            assert.equal(hidden.isVisible, false);
+            assert.deepEqual(hidden.config.selectedProducts.map(pick), [pick(first)]);
+            assert.deepEqual(automatic.config, sections[2].config);
+            const rail = await request("/homepage?view=storefront-rail");
+            assert.equal(rail.status, 200);
+            assert.equal(rail.body.sections.length, 2);
+            assert.deepEqual(rail.body.sections[0].config.selectedProducts, []);
+            assert.deepEqual(rail.body.sections[0].config.selectedProductIds, [String(second._id), String(first._id)]);
+            assert.deepEqual(rail.body.sections[1].config, sections[2].config);
+            const cards = await request(`/homepage/product-cards?ids=${second._id},${archived._id},${first._id}`);
+            assert.equal(cards.status, 200);
+            assert.deepEqual(cards.body.products.map(pick), [pick(second), pick(first)]);
+            assert.equal(cards.body.products[0].stock, 3);
+            assert.equal(cards.body.products[0].description, undefined);
+            assert.equal((await request("/homepage/product-cards?ids=invalid")).status, 400);
+            assert.equal((await request(`/homepage/product-cards?ids=${Array(7).fill(first._id).join(",")}`)).status, 400);
+        } finally {
+            await db.getLocalHomePageModel().deleteMany({});
+        }
+    });
+
+    it("publishes a featured product by ID and serves current compact catalog data", async () => {
+        const first = await product(2);
+        const second = await product(0);
+        const Product = db.getLocalProductModel();
+        const Promotion = db.getLocalPromotionModel();
+        await Product.updateOne({ _id: first._id }, { $set: { description: "Editor-only product copy" } });
+        const promotion = await Promotion.create({
+            title: "Featured product fixture offer", type: "OFFER", discountType: "PERCENTAGE", discountValue: 25,
+            startTime: new Date(Date.now() - 60_000), endTime: new Date(Date.now() + 60_000),
+            status: "ACTIVE", products: [first._id],
+        });
+        const adminOptions = { cookie: adminAuth.cookie };
+        const save = (config, isVisible = true, options = adminOptions) => request("/homepage", {
+            ...options, method: "PUT", body: { sections: [{ type: "featured_product", order: 0, isVisible, config }] },
+        });
+        const card = id => request(`/homepage/product-cards?view=featured&ids=${id}`);
+
+        try {
+            const firstId = String(first._id);
+            const config = { productId: firstId, badge: "Featured", shortDescription: "A catalog pick" };
+            assert.ok([401, 403].includes((await save(config, true, { cookie: customerAuth.cookie })).status));
+            assert.equal((await save({ ...config, productId: [firstId] })).status, 400);
+            assert.equal((await save({ ...config, badge: "x".repeat(65) })).status, 400);
+            assert.equal((await save({ ...config, product: { price: 1 } })).status, 200);
+            const editor = await request("/homepage?view=editor", adminOptions);
+            assert.deepEqual(editor.body.sections[0].config, config);
+            const storefront = await request("/homepage?view=storefront-rail");
+            assert.deepEqual(storefront.body.sections[0].config, config);
+            assert.equal((await request("/homepage?view=chrome")).body.sections.length, 0);
+
+            const discounted = await card(firstId);
+            assert.equal(discounted.status, 200);
+            assert.equal(discounted.body.products[0].effectivePrice, 75);
+            assert.equal(discounted.body.products[0].regularPrice, 100);
+            assert.equal(discounted.body.products[0].inStock, true);
+            assert.equal(discounted.body.products[0].description, undefined);
+            assert.equal(discounted.body.products[0].category, undefined);
+
+            await Promotion.deleteOne({ _id: promotion._id });
+            await Product.updateOne({ _id: first._id }, { $set: { price: 125 } });
+            assert.equal((await card(firstId)).body.products[0].effectivePrice, 125);
+            await Product.updateOne({ _id: first._id }, { $set: { isArchived: true } });
+            assert.deepEqual((await card(firstId)).body.products, []);
+            assert.equal((await request("/homepage?view=editor", adminOptions)).body.sections[0].config.productId, firstId);
+
+            const replacement = { ...config, productId: String(second._id) };
+            assert.equal((await save(replacement)).status, 200);
+            assert.equal((await request("/homepage?view=storefront-rail")).body.sections[0].config.productId, replacement.productId);
+            assert.equal((await card(second._id)).body.products[0].inStock, false);
+            assert.equal((await save(replacement, false)).status, 200);
+            assert.deepEqual((await request("/homepage?view=storefront-rail")).body.sections, []);
+        } finally {
+            await Promotion.deleteOne({ _id: promotion._id });
+            await db.getLocalHomePageModel().deleteMany({});
+        }
+    });
+
     it("searches literal names and brands safely and validates malformed catalog filters", async () => {
         const p = await product(); p.name = `Literal (test)+ ${randomUUID()}`; p.brand = `Brand ${randomUUID()}`; await p.save();
         for (const search of [p.name, p.brand]) { const q = new URLSearchParams({ search }); assert.equal((await request(`/products/all?${q}`)).body.products[0]._id, String(p._id)); }

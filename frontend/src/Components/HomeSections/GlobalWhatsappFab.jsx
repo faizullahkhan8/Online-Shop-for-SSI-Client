@@ -3,7 +3,7 @@ import { useGetHomePage } from "../../api/hooks/homePage.api";
 import WhatsappFab from "./WhatsappFab";
 
 const GlobalWhatsappFab = () => {
-    const { data: homePageData } = useGetHomePage();
+    const { data: homePageData } = useGetHomePage("chrome");
 
     const fabSection = homePageData?.sections?.find(s => s.type === "whatsapp_fab");
     const isVisible = fabSection?.isVisible;
