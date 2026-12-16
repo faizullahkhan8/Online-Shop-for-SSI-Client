@@ -11,6 +11,10 @@ import { toast } from "react-toastify";
 import { Package, FileText } from "lucide-react";
 
 const BaseLayout = () => {
+    useEffect(() => {
+        document.dispatchEvent(new Event("zada:storefront-ready"));
+    }, []);
+
     const { socket } = useSocket();
     const navigate = useNavigate();
 

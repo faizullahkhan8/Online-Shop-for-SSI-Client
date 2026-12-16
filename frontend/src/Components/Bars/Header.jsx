@@ -165,6 +165,9 @@ const Header = () => {
                     <Link to="/" className="flex items-center gap-2.5 shrink-0 group">
                         <img
                             src="/assets/images/zada-logo.webp"
+                            data-startup-logo
+                            width="760"
+                            height="700"
                             alt="Zada Pharmacy"
                             className="h-10 sm:h-12 w-auto object-contain transition-transform group-hover:scale-105"
                         />

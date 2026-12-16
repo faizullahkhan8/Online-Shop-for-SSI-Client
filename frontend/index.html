@@ -17,9 +17,211 @@
       href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400&family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;0,9..144,700;0,9..144,900;1,9..144,400;1,9..144,700&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+      <style>
+      .storefront-loader {
+        position: fixed;
+        inset: 0;
+        z-index: 2000;
+        display: grid;
+        place-items: center;
+        opacity: 1;
+        transition: opacity 170ms ease-out;
+      }
+      .storefront-loader::before {
+        position: absolute;
+        inset: 0;
+        content: "";
+        background: radial-gradient(ellipse at 50% 42%, #fff 12%, #f4f9ef 55%, #e5efd9 100%);
+        transition: opacity 250ms ease-out;
+      }
+      .storefront-loader-stage {
+        position: relative;
+        display: grid;
+        justify-items: center;
+        gap: 16px;
+      }
+      .storefront-loader-mark {
+        width: min(44vw, 194px);
+        aspect-ratio: 444 / 312;
+        position: relative;
+        perspective: 400px;
+      }
+      .storefront-loader-trace {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        stroke: #4d8d3a;
+        stroke-width: 4;
+        stroke-linejoin: round;
+        fill: none;
+        opacity: .45;
+      }
+      .storefront-loader-trace path {
+        stroke-dasharray: 1;
+        stroke-dashoffset: 1;
+        animation: storefront-trace 620ms cubic-bezier(.55,.02,.28,1) forwards;
+      }
+      .storefront-loader-trace path:nth-child(n+3) { animation-delay: 75ms }
+      .storefront-loader-wing {
+        position: absolute;
+        top: 0;
+        width: 50.23%;
+        height: 100%;
+        opacity: 0;
+        animation: storefront-wing-in 250ms 320ms ease-out forwards,
+          var(--startup-flap) 900ms 560ms ease-in-out infinite;
+      }
+      .storefront-loader-wing-left {
+        left: 0;
+        transform-origin: 100% 60%;
+        --startup-flap: storefront-flap-left;
+      }
+      .storefront-loader-wing-right {
+        right: 0;
+        transform-origin: 0 60%;
+        --startup-flap: storefront-flap-right;
+      }
+      .storefront-loader-name {
+        color: #1e4d28;
+        font: 700 15px/1.2 system-ui, sans-serif;
+        letter-spacing: .055em;
+        transition: opacity 150ms ease-out;
+      }
+      .storefront-loader-status {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+      .storefront-loader[data-phase] { pointer-events: none }
+      .storefront-loader[data-phase="fade"],
+      .storefront-loader[data-phase="landing"]::before,
+      .storefront-loader[data-phase="landing"] .storefront-loader-name { opacity: 0 }
+      .storefront-loader[data-phase="landing"] .storefront-loader-wing { animation-delay: 0ms }
+      .storefront-loader[data-phase="landing"] .storefront-loader-trace path {
+        animation: none;
+        stroke-dashoffset: 0;
+      }
+      .storefront-startup-recovery {
+        padding: 1.25rem;
+        text-align: center;
+        color: #1e4d28;
+        background: #f4f9ef;
+        font-family: system-ui, sans-serif;
+      }
+      .storefront-startup-recovery button {
+        margin-top: .5rem;
+        padding: .55rem 1rem;
+        border: 1px solid currentColor;
+        border-radius: .5rem;
+        color: inherit;
+        background: white;
+        cursor: pointer;
+      }
+      @keyframes storefront-trace { to { stroke-dashoffset: 0 } }
+      @keyframes storefront-wing-in { to { opacity: 1 } }
+      @keyframes storefront-flap-left { 50% { transform: rotateY(51deg) } }
+      @keyframes storefront-flap-right { 50% { transform: rotateY(-51deg) } }
+      @media (prefers-reduced-motion: reduce) {
+        .storefront-loader, .storefront-loader::before,
+        .storefront-loader-name { transition: none }
+        .storefront-loader-trace path { animation: none; stroke-dashoffset: 0 }
+        .storefront-loader-wing { animation: none; opacity: 1 }
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>
+    <template id="storefront-startup">
+      <div id="storefront-loader" class="storefront-loader">
+        <div class="storefront-loader-stage">
+          <div class="storefront-loader-mark" data-startup-mark aria-hidden="true">
+            <svg viewBox="0 0 444 312" class="storefront-loader-trace" focusable="false">
+              <path pathLength="1" d="M432.8 15.5C429.0 15.0 422.4 13.9 412.0 15.0C401.6 16.1 381.3 19.5 370.2 22.0C359.2 24.5 354.5 26.6 345.8 30.0C337.0 33.4 326.9 37.4 318.0 42.2C309.1 47.1 300.0 53.5 292.5 59.2C285.0 65.0 280.2 68.8 273.2 76.8C266.3 84.7 256.3 98.2 250.8 106.8C245.2 115.3 242.8 120.6 239.8 128.0C236.7 135.4 233.8 145.5 232.5 151.0C231.2 156.5 232.5 157.5 231.8 161.2C231.0 165.0 228.6 167.2 228.0 173.5C227.4 179.8 227.4 193.0 228.0 199.0C228.6 205.0 230.8 205.2 231.8 209.8C232.8 214.3 232.1 219.9 234.0 226.2C235.9 232.6 239.8 241.3 243.2 247.8C246.7 254.2 250.2 259.7 254.8 265.0C259.3 270.3 264.4 275.0 270.8 279.5C277.1 284.0 284.5 288.6 293.0 292.0C301.5 295.4 314.0 298.1 322.0 299.8C330.0 301.4 336.9 301.7 341.0 302.0C345.1 302.3 345.3 302.0 346.8 301.5C348.2 301.0 347.5 303.5 349.5 298.8C351.5 294.0 356.5 282.0 358.5 273.2C360.5 264.5 361.4 251.8 361.5 246.5C361.6 241.2 359.7 244.1 359.2 241.2C358.8 238.4 359.5 233.2 358.8 229.2C358.0 225.3 358.0 223.5 354.5 217.5C351.0 211.5 341.2 197.5 337.5 193.0C333.8 188.5 336.2 189.5 332.2 190.2C328.2 191.0 316.6 196.2 313.5 197.8C310.4 199.3 312.5 198.7 313.8 199.8C315.0 200.8 317.8 201.3 320.8 204.0C323.7 206.7 328.7 212.8 331.2 216.0C333.8 219.2 334.5 220.1 336.0 223.5C337.5 226.9 339.5 231.0 340.5 236.2C341.5 241.5 342.2 248.7 342.0 254.8C341.8 260.8 340.3 268.2 339.0 272.5C337.7 276.8 337.1 279.5 334.2 280.8C331.4 282.0 326.6 280.8 322.0 280.0C317.4 279.2 311.7 277.8 306.8 276.0C301.8 274.2 296.6 271.7 292.2 269.2C287.9 266.8 284.3 264.6 280.8 261.2C277.2 257.9 273.1 252.2 271.0 249.0C268.9 245.8 268.8 245.0 268.0 242.0C267.2 239.0 266.2 234.2 266.0 230.8C265.8 227.3 265.6 225.3 267.0 221.5C268.4 217.7 270.9 212.1 274.2 208.0C277.6 203.9 281.2 200.4 287.0 196.8C292.8 193.1 301.2 188.9 308.8 186.0C316.2 183.1 323.0 182.6 332.0 179.5C341.0 176.4 354.5 171.4 362.8 167.5C371.0 163.6 374.9 161.6 381.8 156.0C388.6 150.4 397.9 141.1 403.8 133.8C409.6 126.4 412.7 121.5 417.0 111.8C421.3 102.0 426.7 85.4 429.5 75.2C432.3 65.1 432.9 60.5 433.8 51.0C434.6 41.5 434.9 24.2 434.8 18.2C434.6 12.3 436.5 16.0 432.8 15.5Z"/>
+              <path pathLength="1" d="M15.5 15.5C11.8 16.0 14.4 12.8 14.0 18.0C13.6 23.2 12.6 37.9 13.0 47.0C13.4 56.1 14.3 63.7 16.5 72.8C18.7 81.8 23.3 93.9 26.2 101.2C29.2 108.6 30.8 111.4 34.2 117.0C37.7 122.6 42.5 129.8 46.8 135.0C51.0 140.2 53.5 143.2 59.8 148.0C66.0 152.8 77.2 160.0 84.2 164.0C91.3 168.0 91.5 168.4 102.0 172.0C112.5 175.6 137.2 182.4 147.0 185.8C156.8 189.1 156.2 189.5 160.5 192.2C164.8 195.0 169.0 197.2 172.8 202.0C176.5 206.8 181.1 216.0 182.8 221.2C184.4 226.5 183.6 229.2 182.8 233.5C181.9 237.8 180.8 242.2 177.8 247.0C174.8 251.8 171.0 257.7 164.8 262.5C158.5 267.3 147.0 273.1 140.0 276.0C133.0 278.9 127.6 279.2 123.0 280.0C118.4 280.8 114.8 281.8 112.5 280.5C110.2 279.2 110.0 275.8 109.0 272.2C108.0 268.7 107.1 264.2 106.8 259.0C106.4 253.8 106.4 245.5 106.8 240.8C107.1 236.0 106.8 235.2 108.8 230.5C110.7 225.8 114.2 218.2 118.5 212.8C122.8 207.3 134.8 201.6 134.5 197.8C134.2 193.9 120.8 190.5 117.0 189.5C113.2 188.5 115.8 187.3 112.0 191.5C108.2 195.7 98.7 206.7 94.5 214.5C90.3 222.3 88.0 228.6 87.0 238.2C86.0 247.9 86.4 262.0 88.2 272.2C90.1 282.5 95.9 295.1 98.0 300.0C100.1 304.9 96.4 301.8 101.0 301.8C105.6 301.7 115.7 301.8 125.5 299.5C135.3 297.2 150.2 292.8 160.0 288.2C169.8 283.8 179.0 276.4 184.2 272.5C189.5 268.6 188.5 269.3 191.8 265.0C195.0 260.7 200.2 254.6 204.0 246.8C207.8 238.9 212.0 226.7 214.5 218.0C217.0 209.3 218.0 201.7 218.8 194.8C219.5 187.8 220.1 185.4 218.8 176.2C217.4 167.1 214.1 150.5 210.8 139.8C207.4 129.0 204.6 121.8 198.8 111.5C192.9 101.2 182.2 86.1 175.5 77.8C168.8 69.4 166.3 67.5 158.8 61.5C151.2 55.5 139.2 47.0 130.0 41.8C120.8 36.5 112.2 33.3 103.5 30.0C94.8 26.7 89.2 24.5 78.0 22.0C66.8 19.5 46.9 16.1 36.5 15.0C26.1 13.9 19.2 15.0 15.5 15.5Z"/>
+              <path pathLength="1" d="M412.0 38.5C417.0 39.5 413.3 42.9 413.0 48.0C412.7 53.1 411.4 62.2 410.0 69.0C408.6 75.8 407.5 81.8 404.8 89.0C402.0 96.2 397.5 106.1 393.8 112.5C390.0 118.9 387.1 122.3 382.2 127.5C377.4 132.7 370.0 139.4 364.8 143.5C359.5 147.6 357.5 148.9 351.0 152.2C344.5 155.6 335.1 160.1 325.5 163.8C315.9 167.4 301.0 171.1 293.2 174.0C285.5 176.9 283.9 178.1 279.0 181.2C274.1 184.4 268.4 188.6 263.8 192.8C259.1 196.9 253.7 206.0 251.0 206.2C248.3 206.5 248.3 198.6 247.8 194.0C247.2 189.4 247.0 185.2 247.8 178.8C248.5 172.3 250.1 162.5 252.0 155.2C253.9 148.0 256.4 141.6 259.0 135.5C261.6 129.4 262.8 125.8 267.5 118.8C272.2 111.7 280.2 100.6 287.2 93.0C294.3 85.4 300.4 79.9 310.0 73.2C319.6 66.6 332.8 58.5 345.0 53.2C357.2 48.0 371.8 44.2 383.0 41.8C394.2 39.3 407.0 37.5 412.0 38.5Z"/>
+              <path pathLength="1" d="M155.2 10.8C153.0 11.9 150.3 14.7 149.5 17.0C148.7 19.3 149.0 22.2 150.2 24.8C151.5 27.3 153.8 31.0 157.0 32.5C160.2 34.0 165.0 31.1 169.5 33.5C174.0 35.9 178.0 38.7 183.8 46.8C189.5 54.8 199.3 71.7 204.2 82.0C209.2 92.3 211.2 103.5 213.2 108.8C215.3 114.0 215.8 112.7 216.8 113.5C217.7 114.3 219.3 117.5 219.0 113.8C218.7 110.0 216.8 98.0 214.8 90.8C212.8 83.5 210.1 77.0 207.0 70.0C203.9 63.0 202.8 58.4 196.0 48.8C189.2 39.1 172.0 18.7 166.5 12.2C161.0 5.8 164.6 10.2 162.8 10.0C160.9 9.8 157.5 9.6 155.2 10.8Z"/>
+              <path pathLength="1" d="M295.2 11.2C292.4 9.8 286.0 10.3 283.2 11.0C280.5 11.7 280.0 13.7 279.0 15.5C278.0 17.3 281.0 17.2 277.0 22.0C273.0 26.8 261.8 35.0 255.2 44.2C248.7 53.5 241.8 67.6 237.5 77.8C233.2 87.9 230.6 99.2 229.5 105.0C228.4 110.8 230.2 111.3 230.8 112.2C231.3 113.2 231.5 114.3 233.0 110.8C234.5 107.2 236.7 98.2 239.8 90.8C242.8 83.3 247.2 73.8 251.5 66.2C255.8 58.8 260.5 51.5 265.5 45.8C270.5 40.0 277.0 33.9 281.5 31.5C286.0 29.1 289.4 32.7 292.5 31.5C295.6 30.3 298.7 26.2 300.0 24.2C301.3 22.2 301.3 21.7 300.5 19.5C299.7 17.3 298.1 12.7 295.2 11.2Z"/>
+            </svg>
+            <img class="storefront-loader-wing storefront-loader-wing-left" alt="" width="223" height="312"
+              src="/assets/images/startup-butterfly-left.webp" decoding="async" fetchpriority="low">
+            <img class="storefront-loader-wing storefront-loader-wing-right" alt="" width="223" height="312"
+              src="/assets/images/startup-butterfly-right.webp" decoding="async" fetchpriority="low">
+          </div>
+          <span class="storefront-loader-name" aria-hidden="true">Zada Pharmacy</span>
+        </div>
+        <span class="storefront-loader-status" role="status">Loading Zada Pharmacy</span>
+      </div>
+      <div id="storefront-startup-recovery" class="storefront-startup-recovery" role="alert" hidden>
+        <p>Couldn&#39;t finish loading Zada Pharmacy.</p>
+        <button type="button">Reload page</button>
+      </div>
+    </template>
+    <script>
+      (() => {
+        if (/^\/admin-dashboard(?:\/|$)/i.test(window.location.pathname)) return;
+
+        const template = document.getElementById("storefront-startup");
+        const content = template.content.cloneNode(true);
+        const loader = content.querySelector("#storefront-loader");
+        const mark = content.querySelector("[data-startup-mark]");
+        const recovery = content.querySelector("#storefront-startup-recovery");
+        const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+        let landingTimer;
+
+        const dismiss = () => {
+          window.clearTimeout(landingTimer);
+          loader.remove();
+        };
+        const deadline = window.setTimeout(() => {
+          dismiss();
+          recovery.hidden = false;
+        }, 8000);
+        recovery.querySelector("button").addEventListener("click", () => window.location.reload());
+
+        function reveal() {
+          window.clearTimeout(deadline);
+          recovery.remove();
+          if (!loader.isConnected || reducedMotion.matches) {
+            dismiss();
+            return;
+          }
+
+          const logo = document.querySelector("[data-startup-logo]");
+          const bounds = logo?.getBoundingClientRect();
+          const visibleLogo = bounds?.width > 0 && bounds.height > 0
+            && bounds.bottom > 0 && bounds.top < window.innerHeight
+            && !(logo.complete && !logo.naturalWidth);
+
+          if (!visibleLogo || !mark.animate) {
+            loader.dataset.phase = "fade";
+            landingTimer = window.setTimeout(dismiss, 190);
+            return;
+          }
+
+          const butterfly = mark.getBoundingClientRect();
+          // The butterfly on the 760 × 700 wordmark is centered at x=380, y=150.
+          const x = bounds.left + bounds.width * 0.5 - (butterfly.left + butterfly.width / 2);
+          const y = bounds.top + bounds.height * (150 / 700) - (butterfly.top + butterfly.height / 2);
+          const scale = bounds.width * 0.43 / butterfly.width;
+          const duration = 310;
+
+          loader.dataset.phase = "landing";
+          const flight = mark.animate([
+            { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1 },
+            { transform: "translate3d(" + x + "px," + y + "px,0) scale(" + scale + ")", opacity: 0 },
+          ], { duration, easing: "cubic-bezier(.45,.05,.22,1)", fill: "forwards" });
+          flight.finished.then(dismiss, dismiss);
+          landingTimer = window.setTimeout(dismiss, duration + 60);
+        }
+
+        document.addEventListener("zada:storefront-ready", reveal, { once: true });
+        document.getElementById("root").before(content);
+      })();
+    </script>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
