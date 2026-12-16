@@ -2,7 +2,7 @@ import { allowedOrigins } from "../utils/allowedOrigins.js";
 import { Server } from "socket.io";
 import cookieParser from "cookie-parser";
 import { connectToDB, getLocalUserModel } from "./localDb.js";
-import { verifyToken } from "../utils/jwt.js";
+import { readSessionCookie } from "../utils/jwt.js";
 
 let io = null;
 
@@ -49,19 +49,9 @@ export const initSocket = (httpServer) => {
             try {
                 await connectToDB();
                 const cookies = socket.request.cookies || {};
-                let identity;
-                for (const [token, secret] of [
-                    [cookies.accessToken, process.env.JWT_ACCESS_SECRET],
-                    [cookies.refreshToken, process.env.JWT_REFRESH_SECRET],
-                ]) {
-                    if (!token) continue;
-                    try {
-                        identity = verifyToken(token, secret);
-                        break;
-                    } catch {
-                        // A valid refresh cookie may outlive the access cookie.
-                    }
-                }
+                const access = readSessionCookie(cookies.accessToken, "access");
+                const refresh = readSessionCookie(cookies.refreshToken, "refresh");
+                const identity = access || refresh;
                 if (!identity?.id || !identity.exp) {
                     return next(new Error("Authentication required"));
                 }
@@ -69,7 +59,8 @@ export const initSocket = (httpServer) => {
                 if (!user || identity.version !== (user.sessionVersion || 0)) return next(new Error("Authentication required"));
                 socket.data.userId = String(user._id);
                 socket.data.role = user.role;
-                socket.data.expiresAt = identity.exp * 1000;
+                const sameSession = refresh?.id === identity.id && refresh.version === identity.version;
+                socket.data.expiresAt = (sameSession ? refresh.exp : identity.exp) * 1000;
                 next();
             } catch {
                 next(new Error("Authentication required"));

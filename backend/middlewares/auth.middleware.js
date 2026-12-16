@@ -1,111 +1,38 @@
 import { getLocalUserModel } from "../config/localDb.js";
-import { generateToken, setCookie, verifyToken } from "../utils/jwt.js";
+import { accessSessionCookie, readSessionCookie, sessionExpired } from "../utils/jwt.js";
 import { ErrorResponse } from "../utils/ErrorResponse.js";
 import expressAsyncHandler from "express-async-handler";
 
+async function requestSession(User, cookies) {
+    const access = readSessionCookie(cookies?.accessToken, "access");
+    const refresh = access ? null : readSessionCookie(cookies?.refreshToken, "refresh");
+    const token = access || refresh;
+    if (!token) return null;
+
+    const user = await User.findById(token.id);
+    if (!user || token.version !== (user.sessionVersion || 0)) return null;
+    return { user, refresh };
+}
+
 export const isAuth = expressAsyncHandler(async (req, res, next) => {
-    const UserModel = getLocalUserModel();
+    const User = getLocalUserModel();
+    if (!User) return next(new ErrorResponse("User model not found", 404));
 
-    if (!UserModel) {
-        return next(new ErrorResponse("User model not found", 404));
+    const session = await requestSession(User, req.cookies);
+    if (!session || (session.refresh && !accessSessionCookie(res, session.user, session.refresh.exp))) {
+        return next(sessionExpired());
     }
 
-    const accessToken = req.cookies?.accessToken;
-    const refreshToken = req.cookies?.refreshToken;
-
-    let accessDecode;
-    let refreshDecode;
-
-    if (accessToken) {
-        try {
-            accessDecode = verifyToken(
-                accessToken,
-                process.env.JWT_ACCESS_SECRET,
-            );
-        } catch (error) {
-            accessDecode = null;
-        }
-    }
-
-    if (refreshToken) {
-        try {
-            refreshDecode = verifyToken(
-                refreshToken,
-                process.env.JWT_REFRESH_SECRET,
-            );
-        } catch (error) {
-            refreshDecode = null;
-        }
-    }
-
-    const decode = accessDecode || refreshDecode;
-
-    if (!decode) {
-        return next(new ErrorResponse("Session Expired Login Again", 401));
-    }
-
-    const user = await UserModel.findById(decode.id);
-
-    if (!user || decode.version !== (user.sessionVersion || 0)) {
-        return next(new ErrorResponse("Session expired. Login again", 401));
-    }
-
-    if (!accessDecode && refreshDecode) {
-        const newAcessToken = generateToken(
-            user,
-            "15m",
-            process.env.JWT_ACCESS_SECRET,
-        );
-
-        setCookie(res, newAcessToken, 900000, "accessToken");
-    }
-
-    req.user = user;
-
+    req.user = session.user;
     next();
 });
 
 export const optionalAuth = expressAsyncHandler(async (req, res, next) => {
-    const UserModel = getLocalUserModel();
+    const User = getLocalUserModel();
+    if (!User) return next();
 
-    if (!UserModel) {
-        return next();
-    }
-
-    const accessToken = req.cookies?.accessToken;
-    const refreshToken = req.cookies?.refreshToken;
-
-    let accessDecode;
-    let refreshDecode;
-
-    if (accessToken) {
-        try {
-            accessDecode = verifyToken(accessToken, process.env.JWT_ACCESS_SECRET);
-        } catch (error) {
-            accessDecode = null;
-        }
-    }
-
-    if (refreshToken) {
-        try {
-            refreshDecode = verifyToken(refreshToken, process.env.JWT_REFRESH_SECRET);
-        } catch (error) {
-            refreshDecode = null;
-        }
-    }
-
-    const decode = accessDecode || refreshDecode;
-
-    if (!decode) {
-        return next();
-    }
-
-    const user = await UserModel.findById(decode.id);
-
-    if (user && decode.version === (user.sessionVersion || 0)) {
-        req.user = user;
-    }
-
+    const session = await requestSession(User, req.cookies);
+    if (session) req.user = session.user;
     next();
 });
 

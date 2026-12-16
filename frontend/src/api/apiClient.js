@@ -1,61 +1,67 @@
-import axios from "axios"
+import axios from "axios";
+
 let onAuthFailure = () => {};
 export const setAuthFailureHandler = handler => { onAuthFailure = handler; };
 
 const apiClient = axios.create({
     baseURL: import.meta.env?.VITE_BACKEND_URL,
-    headers: {
-        "Content-Type": "application/json"
-    },
+    headers: { "Content-Type": "application/json" },
     timeout: 60000,
-    withCredentials: true
-})
+    withCredentials: true,
+});
 
-let isRefreshing = false;
-let failedQueue = [];
+const sessionRoute = url => /(?:^|\/)users\/(login|verify-phone|logout|getAccessToken)\/?(?:[?#]|$)/.exec(url || "")?.[1];
+let sessionGeneration = 0;
+let refreshTask;
 
-const processQueue = (error, token = null) => {
-    failedQueue.forEach((prom) => {
-        if (error) prom.reject(error);
-        else prom.resolve(token);
-    });
-    failedQueue = [];
-};
-
-apiClient.interceptors.response.use(
-    (response) => response,
-    async (error) => {
-        const originalRequest = error.config;
-
-        if (error.response?.data?.message === "Access token expired" && originalRequest && !originalRequest._retry && !originalRequest.url?.includes("/users/getAccessToken")) {
-
-            originalRequest._retry = true;
-            if (isRefreshing) {
-                return new Promise((resolve, reject) => {
-                    failedQueue.push({ resolve, reject });
-                })
-                    .then(() => apiClient(originalRequest))
-                    .catch((err) => Promise.reject(err));
-            }
-
-            originalRequest._retry = true;
-            isRefreshing = true;
-
-            try {
-                await apiClient.get("/users/getAccessToken");
-
-                isRefreshing = false;
-                processQueue(null);
-                return apiClient(originalRequest);
-            } catch (refreshError) {
-                isRefreshing = false;
-                processQueue(refreshError, null);
-                onAuthFailure();
-                return Promise.reject(refreshError);
-            }
-        }
-        return Promise.reject(error);
+function expireSession(generation) {
+    if (generation === sessionGeneration) {
+        sessionGeneration++;
+        onAuthFailure();
     }
-);
+}
 
-export default apiClient
+function refreshAccess(generation) {
+    if (refreshTask?.generation === generation) return refreshTask.promise;
+
+    const task = { generation };
+    task.promise = apiClient.get("/users/getAccessToken").finally(() => {
+        if (refreshTask === task) refreshTask = undefined;
+    });
+    refreshTask = task;
+    return task.promise;
+}
+
+apiClient.interceptors.request.use(config => {
+    config.sessionGeneration = sessionGeneration;
+    return config;
+});
+
+apiClient.interceptors.response.use(response => {
+    const route = sessionRoute(response.config?.url);
+    if (response.data?.success && ["login", "verify-phone", "logout"].includes(route)) {
+        sessionGeneration++;
+    }
+    return response;
+}, async error => {
+    const original = error.config;
+    if (!original || error.response?.status !== 401 || original.sessionGeneration !== sessionGeneration) throw error;
+
+    const route = sessionRoute(original.url);
+    const { code, message } = error.response.data || {};
+    if (code === "SESSION_EXPIRED" || route === "getAccessToken") {
+        expireSession(original.sessionGeneration);
+        throw error;
+    }
+
+    // Only retry a request the server rejected at its authentication boundary.
+    if (!route && message === "Access token expired" && !original._retry) {
+        original._retry = true;
+        await refreshAccess(original.sessionGeneration);
+        if (original.sessionGeneration === sessionGeneration) return apiClient(original);
+    }
+
+    throw error;
+});
+
+export default apiClient;

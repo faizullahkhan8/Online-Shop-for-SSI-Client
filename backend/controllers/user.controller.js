@@ -5,7 +5,7 @@ import {
     getLocalWishlistModel,
     getLocalProductModel,
 } from "../config/localDb.js";
-import { generateToken, setCookie, verifyToken } from "../utils/jwt.js";
+import { accessSessionCookie, clearSessionCookies, readSessionCookie, sessionExpired, startSession } from "../utils/jwt.js";
 import { ErrorResponse } from "../utils/ErrorResponse.js";
 import { deleteImageKitFile } from "../utils/DeleteFileImageKit.js";
 import { sendSMS } from "../utils/smsService.js";
@@ -104,10 +104,7 @@ export const verifyPhone = asyncHandler(async (req, res, next) => {
         { $set: { isPhoneVerified: true }, $unset: { phoneVerificationOtp: 1, phoneVerificationExpires: 1, phoneVerificationAttempts: 1 } },
         { returnDocument: "after" });
     if (!verified) return next(new ErrorResponse("Code already used or replaced", 409));
-    const refreshToken = generateToken(verified, "7d", process.env.JWT_REFRESH_SECRET);
-    const accessToken = generateToken(verified, "15m", process.env.JWT_ACCESS_SECRET);
-    setCookie(res, refreshToken, 7 * 86400000, "refreshToken");
-    setCookie(res, accessToken, 900000, "accessToken");
+    startSession(res, verified);
     return res.json({ success: true, message: "Phone verified successfully and logged in", user: verified });
 });
 
@@ -144,19 +141,7 @@ export const loginUser = asyncHandler(async (req, res, next) => {
         });
     }
 
-    const refreshToken = generateToken(
-        user,
-        "7d",
-        process.env.JWT_REFRESH_SECRET,
-    );
-    const accessToken = generateToken(
-        user,
-        "15m",
-        process.env.JWT_ACCESS_SECRET,
-    );
-
-    setCookie(res, refreshToken, 1000 * 60 * 60 * 24 * 7, "refreshToken");
-    setCookie(res, accessToken, 900000, "accessToken");
+    startSession(res, user);
 
     return res.status(200).json({
         success: true,
@@ -168,8 +153,7 @@ export const loginUser = asyncHandler(async (req, res, next) => {
 export const logoutUser = asyncHandler(async (req, res, next) => {
     await getLocalUserModel().updateOne({ _id: req.user._id }, { $inc: { sessionVersion: 1 } });
     disconnectUserSockets(req.user._id);
-    res.clearCookie("refreshToken", { path: "/", httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: process.env.NODE_ENV === "production" ? "none" : "lax" });
-    res.clearCookie("accessToken", { path: "/", httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: process.env.NODE_ENV === "production" ? "none" : "lax" });
+    clearSessionCookies(res);
 
     return res.status(200).json({
         success: true,
@@ -279,37 +263,13 @@ export const getAccessToken = asyncHandler(async (req, res, next) => {
         return next(new ErrorResponse("User model not initiated.", 404));
     }
 
-    const refreshToken = req.cookies.refreshToken;
-
-    if (!refreshToken) {
-        return next(new ErrorResponse("Session expired. Login again", 401));
-    }
-
-    let decoded;
-    try { decoded = verifyToken(refreshToken, process.env.JWT_REFRESH_SECRET); }
-    catch { return next(new ErrorResponse("Session expired. Login again", 401)); }
-
-    if (!decoded) {
-        return next(new ErrorResponse("Session expired. Login again", 401));
-    }
-
+    res.set("Cache-Control", "private, no-store");
+    const decoded = readSessionCookie(req.cookies?.refreshToken, "refresh");
+    if (!decoded) return next(sessionExpired());
     const user = await UserModel.findById(decoded.id);
-
-    if (!user || decoded.version !== (user.sessionVersion || 0)) {
-        return next(new ErrorResponse("Session expired. Login again", 401));
+    if (!user || decoded.version !== (user.sessionVersion || 0) || !accessSessionCookie(res, user, decoded.exp)) {
+        return next(sessionExpired());
     }
-
-    const accessToken = generateToken(
-        user,
-        "15m",
-        process.env.JWT_ACCESS_SECRET,
-    );
-
-    if (!accessToken) {
-        return next(new ErrorResponse("Access token not generated", 400));
-    }
-
-    setCookie(res, accessToken, 900000, "accessToken");
 
     return res.status(200).json({
         success: true,

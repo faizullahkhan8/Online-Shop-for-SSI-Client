@@ -6,6 +6,7 @@ import { useDispatch } from "react-redux";
 import { loginSuccess } from "../../store/slices/authSlice.js";
 import { useLoginUser } from "../../api/hooks/user.api";
 import { toast } from "react-toastify";
+import PasswordField from "./PasswordField.jsx";
 
     const LoginModal = ({ isOpen, onClose, onSwitchToRegister, onRequireVerification }) => {
         const panelRef = useRef(null);
@@ -105,21 +106,9 @@ import { toast } from "react-toastify";
                             </div>
                         </div>
 
-                        <div className="space-y-1.5">
-                            <label htmlFor="loginmodal-field-2" className="text-xs font-bold text-gray-500 uppercase tracking-wider">Password *</label>
-                            <div className="relative">
-                                <ShieldCheck className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
-                                <input id="loginmodal-field-2"
-                                    type="password"
-                                    required
-                                    placeholder="Enter your password"
-                                    className="w-full h-12 pl-11 pr-4 bg-gray-50 border-2 border-gray-100 rounded-xl text-sm font-bold text-gray-900 placeholder:text-gray-400 focus:outline-none focus:border-primary focus:bg-white transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                                    value={password}
-                                    onChange={(e) => setPassword(e.target.value)}
-                                    disabled={loading}
-                                />
-                            </div>
-                        </div>
+                        <PasswordField autoComplete="current-password"
+                            placeholder="Enter your password" value={password}
+                            onChange={event => setPassword(event.target.value)} disabled={loading} />
 
                         <button
                             type="submit"

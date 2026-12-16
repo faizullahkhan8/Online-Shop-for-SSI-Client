@@ -15,5 +15,7 @@ export const errorHandler = (err, req, res, next) => {
         status = 413; message = "Request body is too large.";
     }
     if (status === 500) safeError("request_failed", err, requestId);
-    return res.status(status).json({ success: false, message, requestId });
+    const sessionError = status === 401 && err instanceof ErrorResponse && err.code === "SESSION_EXPIRED";
+    if (sessionError) res.set("Cache-Control", "private, no-store");
+    return res.status(status).json({ success: false, message, requestId, ...(sessionError && { code: err.code }) });
 };

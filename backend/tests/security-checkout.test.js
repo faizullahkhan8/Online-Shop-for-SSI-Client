@@ -1107,16 +1107,41 @@ describe("P1 and P2 account, shopping, reporting, and socket regressions", { con
         assert.equal((await request(`/prescriptions/${prescription._id}/mark-viewed`, { method: "PUT", cookie: adminAuth.cookie, body: {} })).status, 200);
     });
 
-    it("refreshes an expired access token but rejects expired or revoked refresh tokens", async () => {
+    it("keeps a seven-day session, bounds renewed access and rejects expired or revoked sessions", async () => {
         const { generateToken } = await import("../utils/jwt.js");
-        const access = generateToken(customer, -1, process.env.JWT_ACCESS_SECRET);
-        const refresh = generateToken(customer, "1h", process.env.JWT_REFRESH_SECRET);
-        const expired = generateToken(customer, -1, process.env.JWT_REFRESH_SECRET);
-        assert.equal((await request("/orders/my-orders", { cookie: `accessToken=${access}; refreshToken=${refresh}` })).status, 200);
-        assert.equal((await request("/orders/my-orders", { cookie: `accessToken=${access}; refreshToken=${expired}` })).status, 401);
-        assert.equal((await request("/users/getAccessToken", { cookie: `refreshToken=${expired}` })).status, 401);
+        const now = Math.floor(Date.now() / 1000), week = 7 * 24 * 60 * 60;
+        const splitCookie = (cookie, name) => cookie.split("; ").find(part => part.startsWith(name + "="))?.split("=")[1];
+        const session = await login(customer);
+        const refreshAtLogin = jwt.decode(splitCookie(session.cookie, "refreshToken"));
+        const accessAtLogin = jwt.decode(splitCookie(session.cookie, "accessToken"));
+        assert.equal(refreshAtLogin.exp - refreshAtLogin.iat, week);
+        assert.equal(accessAtLogin.exp - accessAtLogin.iat, 900);
+
+        const expiredAccess = generateToken(customer, -1, process.env.JWT_ACCESS_SECRET);
+        const refresh = generateToken(customer, week, process.env.JWT_REFRESH_SECRET, now - (week - 45));
+        const expired = generateToken(customer, week, process.env.JWT_REFRESH_SECRET, now - week);
+        const atDaySeven = await request("/orders/my-orders", { cookie: "accessToken=" + expiredAccess + "; refreshToken=" + refresh });
+        assert.equal(atDaySeven.status, 200);
+        const renewed = jwt.decode(splitCookie(atDaySeven.cookie, "accessToken"));
+        assert.equal(renewed.exp, jwt.decode(refresh).exp);
+        assert.equal(splitCookie(atDaySeven.cookie, "refreshToken"), undefined);
+        const accessRenewal = await request("/users/getAccessToken", { cookie: "refreshToken=" + refresh });
+        assert.equal(accessRenewal.status, 200);
+        assert.equal(jwt.decode(splitCookie(accessRenewal.cookie, "accessToken")).exp, renewed.exp);
+        const invalid = await request("/orders/my-orders", { cookie: "accessToken=" + expiredAccess + "; refreshToken=" + expired });
+        assert.equal(invalid.status, 401);
+        assert.equal(invalid.body.code, "SESSION_EXPIRED");
+        assert.equal((await request("/users/getAccessToken", { cookie: "refreshToken=" + expired })).status, 401);
         const revoked = generateToken({ ...customer.toObject(), sessionVersion: 123 }, "1h", process.env.JWT_REFRESH_SECRET);
-        assert.equal((await request("/users/getAccessToken", { cookie: `refreshToken=${revoked}` })).status, 401);
+        assert.equal((await request("/users/getAccessToken", { cookie: "refreshToken=" + revoked })).body.code, "SESSION_EXPIRED");
+
+        const client = await socket(session.cookie);
+        try {
+            const connection = getIO().sockets.sockets.get(client.id);
+            assert.equal(connection.data.expiresAt, refreshAtLogin.exp * 1000);
+        } finally {
+            client.close();
+        }
     });
 
     it("supports vendor admin CRUD and returns a client error for malformed IDs", async () => {
