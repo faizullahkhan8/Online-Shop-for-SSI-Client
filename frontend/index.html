@@ -32,7 +32,7 @@
         inset: 0;
         content: "";
         background: radial-gradient(ellipse at 50% 42%, #fff 12%, #f4f9ef 55%, #e5efd9 100%);
-        transition: opacity 250ms ease-out;
+        transition: opacity 360ms ease-out;
       }
       .storefront-loader-stage {
         position: relative;
@@ -70,7 +70,7 @@
         height: 100%;
         opacity: 0;
         animation: storefront-wing-in 250ms 320ms ease-out forwards,
-          var(--startup-flap) 900ms 560ms ease-in-out infinite;
+          var(--startup-flap) 1250ms 560ms ease-in-out infinite;
       }
       .storefront-loader-wing-left {
         left: 0;
@@ -86,7 +86,7 @@
         color: #1e4d28;
         font: 700 15px/1.2 system-ui, sans-serif;
         letter-spacing: .055em;
-        transition: opacity 150ms ease-out;
+        transition: opacity 210ms ease-out;
       }
       .storefront-loader-status {
         position: absolute;
@@ -123,8 +123,8 @@
       }
       @keyframes storefront-trace { to { stroke-dashoffset: 0 } }
       @keyframes storefront-wing-in { to { opacity: 1 } }
-      @keyframes storefront-flap-left { 50% { transform: rotateY(51deg) } }
-      @keyframes storefront-flap-right { 50% { transform: rotateY(-51deg) } }
+      @keyframes storefront-flap-left { 50% { transform: rotateY(34deg) } }
+      @keyframes storefront-flap-right { 50% { transform: rotateY(-34deg) } }
       @media (prefers-reduced-motion: reduce) {
         .storefront-loader, .storefront-loader::before,
         .storefront-loader-name { transition: none }
@@ -207,13 +207,14 @@
           const x = bounds.left + bounds.width * 0.5 - (butterfly.left + butterfly.width / 2);
           const y = bounds.top + bounds.height * (150 / 700) - (butterfly.top + butterfly.height / 2);
           const scale = bounds.width * 0.43 / butterfly.width;
-          const duration = 310;
+          const duration = 520;
 
           loader.dataset.phase = "landing";
           const flight = mark.animate([
             { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1 },
+            { opacity: 0.9, offset: 0.65 },
             { transform: "translate3d(" + x + "px," + y + "px,0) scale(" + scale + ")", opacity: 0 },
-          ], { duration, easing: "cubic-bezier(.45,.05,.22,1)", fill: "forwards" });
+          ], { duration, easing: "cubic-bezier(.38,.07,.27,1)", fill: "forwards" });
           flight.finished.then(dismiss, dismiss);
           landingTimer = window.setTimeout(dismiss, duration + 60);
         }
