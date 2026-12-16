@@ -331,7 +331,7 @@ const ProductForm = ({ productId }) => {
                                         <Hash size={14} className="text-primary" />
                                         Slug (URL)
                                     </label>
-                                    <button
+                                    {!isEditing && <button
                                         type="button"
                                         onClick={() => {
                                             if (!productData?.name) return toast.warn("Please enter a product name first");
@@ -342,11 +342,12 @@ const ProductForm = ({ productId }) => {
                                     >
                                         <Wand2 size={12} />
                                         Auto-generate
-                                    </button>
+                                    </button>}
                                 </div>
                                 <Input
                                     type="text"
                                     id="slug"
+                                    readOnly={isEditing}
                                     value={productData?.slug}
                                     placeholder="Leave empty to auto-generate"
                                     className="w-full"

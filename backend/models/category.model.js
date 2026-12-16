@@ -1,4 +1,5 @@
 import { Schema } from "mongoose";
+import { categorySlug, categorySlugWithSuffix } from "../utils/categorySlug.js";
 
 const catgorySchema = new Schema({
     name: {
@@ -8,7 +9,7 @@ const catgorySchema = new Schema({
         trim: true,
         lowercase: true
     },
-    slug: { type: String, trim: true },
+    slug: { type: String, unique: true, sparse: true, immutable: true },
     parentId: {
         type: Schema.Types.ObjectId,
         ref: "Category",
@@ -30,4 +31,14 @@ const catgorySchema = new Schema({
     timestamps: true
 })
 
-export default catgorySchema
+catgorySchema.pre("validate", async function () {
+    if (!this.isNew || !this.name) return;
+    const base = categorySlug(this.name, this._id);
+    let slug = base;
+    for (let attempt = 0; await this.constructor.exists({ slug, _id: { $ne: this._id } }).session(this.$session()); attempt++) {
+        slug = categorySlugWithSuffix(base, this._id + (attempt ? "-" + attempt : ""));
+    }
+    this.slug = slug;
+});
+
+export default catgorySchema;

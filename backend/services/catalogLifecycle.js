@@ -23,7 +23,7 @@ export async function editCatalog(id, data, actor) {
                 if (old) variant.stock = old.stock;
             }
         }
-        const allowed = ["name", "slug", "productType", "vendor", "price", "minPrice", "maxPrice", "description", "details", "badges", "category", "lowStock", "images", "image", "imagekitFileId", "variants"];
+        const allowed = ["name", "productType", "vendor", "price", "minPrice", "maxPrice", "description", "details", "badges", "category", "lowStock", "images", "image", "imagekitFileId", "variants"];
         for (const field of allowed) if (data[field] !== undefined) product.set(field, data[field]);
         const active = product.variants.filter(v => v.active !== false);
         product.hasVariants = active.length > 0;

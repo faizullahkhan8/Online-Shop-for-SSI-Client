@@ -1,6 +1,6 @@
 import { it } from "node:test";
 import assert from "node:assert/strict";
-import { readCatalogFilters, writeCatalogFilters, clearCatalogFilters, catalogQuery, filterCount, priceError, categoryOptions, filterChips } from "../src/utils/catalogFilters.js";
+import { readCatalogFilters, writeCatalogFilters, clearCatalogFilters, catalogQuery, categoryGridQuery, filterCount, priceError, categoryOptions, filterChips } from "../src/utils/catalogFilters.js";
 
 it("round-trips multi-select filters without losing commas, URL characters or existing presentation state", () => {
     const original = new URLSearchParams("page=4&view=list&sort=price_desc&campaign=spring");
@@ -29,6 +29,19 @@ it("supports zero-price ranges and reports invalid or inverted bounds", () => {
     const f = readCatalogFilters(new URLSearchParams("minPrice=0&maxPrice=0&brand=A&brand=B&availability=in_stock&minRating=4"));
     assert.equal(filterCount(f), 5);
     assert.ok(filterChips(f, { brands: [{ value: "A", label: "Brand A" }] }).some(chip => chip.label === "Brand A"));
+});
+
+it("combines a home product grid category with its selected source and count", () => {
+    const category = "0123456789abcdef01234567";
+    const config = { categoryId: category, productCount: 5 };
+    assert.deepEqual(categoryGridQuery(config), { category, limit: 5, sort: "bestselling" });
+    assert.deepEqual(categoryGridQuery({ ...config, productSource: "on_sale" }),
+        { category, limit: 5, sort: "newest", onSale: "true" });
+    assert.deepEqual(categoryGridQuery({ ...config, productSource: "featured" }), { category, limit: 5, sort: "featured" });
+    assert.deepEqual(categoryGridQuery({ ...config, productCount: 500, productSource: "new_arrivals" }),
+        { category, limit: 6, sort: "newest" });
+    assert.equal(categoryGridQuery({ ...config, categoryId: "" }), null);
+    assert.equal(categoryGridQuery({ ...config, categoryId: "missing" }), null);
 });
 
 it("orders category descendants without looping on broken category relationships", () => {

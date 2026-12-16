@@ -169,7 +169,7 @@ const MenuBuilderPage = () => {
             if (node._id === excludeId) return; // Prevent setting self or children as parent
             options.push({ _id: node._id, label: prefix + node.title });
             if (node.children?.length > 0) {
-                options = [...options, ...getParentOptions(node.children, prefix + "â€” ", excludeId)];
+                options = [...options, ...getParentOptions(node.children, prefix + "— ", excludeId)];
             }
         });
         return options;

@@ -36,7 +36,7 @@ export const useGetActiveDeals = () => {
     const { data, isLoading: loading, error, refetch } = useQuery({
         queryKey: ["active-deals"],
         queryFn: async () => {
-            const response = await apiClient.get(PROMOTION_ROUTES.GET_ACTIVE);
+            const response = await apiClient.get(PROMOTION_ROUTES.GET_ACTIVE, { params: { view: "summary" } });
             if (!response.data?.success) {
                 throw new Error(response.data?.message || "Failed to fetch active deals");
             }
@@ -56,7 +56,7 @@ export const useGetAllPromotions = () => {
     const { data, isLoading: loading, error, refetch } = useQuery({
         queryKey: ["promotions"],
         queryFn: async () => {
-            const response = await apiClient.get(PROMOTION_ROUTES.GET_ALL);
+            const response = await apiClient.get(PROMOTION_ROUTES.GET_ALL, { params: { view: "summary" } });
             if (!response.data?.success) {
                 throw new Error(response.data?.message || "Failed to fetch promotions");
             }

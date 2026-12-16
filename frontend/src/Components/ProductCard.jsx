@@ -1,3 +1,4 @@
+import { productPath } from "../utils/productPath";
 import { memo, useCallback, useMemo } from "react";
 import { Star, Heart, ShoppingCart, Plus } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
@@ -26,14 +27,14 @@ const ProductCard = ({ product }) => {
     }, [data?.wishlist, productId]);
 
     const stock = Number(product?.stock) || 0;
-    const isOutOfStock = stock <= 0;
+    const isOutOfStock = !(product?.inStock ?? (stock > 0));
 
     const handleAddToCart = useCallback((e) => {
         e.preventDefault();
         e.stopPropagation();
         if (!product || isOutOfStock) return;
-        if ((product.variants || []).some((variant) => variant.active !== false)) {
-            navigate(`/product/${productId}`);
+        if (product.hasOptions ?? (product.variants || []).some(variant => variant.active !== false)) {
+            navigate(productPath(product));
             return;
         }
         dispatch(addToCart({ ...product, quantity: 1 }));
@@ -63,7 +64,7 @@ const ProductCard = ({ product }) => {
         .filter(Number.isFinite);
     const lowestVariantPrice = variantPrices.length ? Math.min(...variantPrices) : null;
     const highestVariantPrice = product?.effectiveMaxPrice ?? (variantPrices.length ? Math.max(...variantPrices) : null);
-    const hasVariantPriceRange = lowestVariantPrice !== null && highestVariantPrice !== Number(product?.effectivePrice ?? lowestVariantPrice);
+    const hasVariantPriceRange = highestVariantPrice > Number(product?.effectivePrice ?? lowestVariantPrice);
     const rawPrice = product?.regularPrice ?? lowestVariantPrice ?? Number(product?.price || 0);
     const rawEffectivePrice =
         product?.effectivePrice !== undefined && product?.effectivePrice !== null
@@ -130,7 +131,7 @@ const ProductCard = ({ product }) => {
                 </button>
 
                 <Link
-                    to={`/product/${productId}`}
+                    to={productPath(product)}
                     className="w-full h-full flex items-center justify-center p-4"
                 >
                     <img
@@ -160,12 +161,14 @@ const ProductCard = ({ product }) => {
 
                 {/* Product Title */}
                 <Link
-                    to={`/product/${productId}`}
+                    to={productPath(product)}
                     className="text-sm font-semibold text-gray-900 leading-snug line-clamp-2 mb-3 group-hover:text-primary-dark transition-colors"
                     style={{ minHeight: '2.5rem' }}
                 >
                     {product?.name || "Unnamed Product"}
                 </Link>
+
+                {product?.requiresPrescription === true && <p className="mb-2 text-xs font-medium text-primary-dark">Prescription required</p>}
 
                 {/* Price & Action Button */}
                 <div className="mt-auto flex items-end justify-between">

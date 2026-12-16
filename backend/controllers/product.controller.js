@@ -1,4 +1,7 @@
-import { searchCatalog } from "../services/catalogSearch.js";
+import { readPage, readView } from "../utils/readRepresentation.js";
+import { isProductSlug, productImportSuffix, productIdPattern } from "../utils/productSlug.js";
+import { searchAdminProducts, searchCatalog } from "../services/catalogSearch.js";
+import { getRecommendations } from "../services/productRecommendations.js";
 import { prepareBusinessRecords, recordMovement, recordEvent } from "../services/businessRecords.js";
 import { editCatalog, archiveCatalog, adjustInventory } from "../services/catalogLifecycle.js";
 import { checkoutKey } from "../utils/checkoutKey.js";
@@ -80,6 +83,16 @@ export const getAllProducts = expressAsyncHandler(async (req, res) => {
     res.json(await searchCatalog(req.query, { archived: req.archivedCatalog === true }));
 });
 
+export const getStorefrontProducts = expressAsyncHandler(async (req, res) => {
+    const products = await searchCatalog(req.query, { storefront: true });
+    res.set("Cache-Control", "private, no-store").json(products);
+});
+
+export const getAdminProducts = expressAsyncHandler(async (req, res) => {
+    const products = await searchAdminProducts(req.query);
+    res.set("Cache-Control", "private, no-store").json(products);
+});
+
 // A single indexed lookup for the editor; no catalog promotions or populated documents.
 export const getProductForEdit = expressAsyncHandler(async (req, res, next) => {
     const { id } = req.params;
@@ -94,16 +107,45 @@ export const getProductForEdit = expressAsyncHandler(async (req, res, next) => {
     return res.json({ success: true, product });
 });
 
+export const getProductRecommendations = expressAsyncHandler(async (req, res, next) => {
+    const { id } = req.params;
+    if (!/^[a-f0-9]{24}$/i.test(id)) return next(new ErrorResponse("Invalid product ID", 400));
+    return res.json(await getRecommendations(id));
+});
+
+export const getCatalogSeoLinks = expressAsyncHandler(async (req, res) => {
+    const Product = getLocalProductModel();
+    const { page, limit, skip } = readPage(req.query, 250, 500);
+    const active = { isArchived: { $ne: true } };
+    const [products, total] = await Promise.all([
+        Product.find(active).select("name slug updatedAt").sort({ _id: -1 }).skip(skip).limit(limit).lean(),
+        Product.countDocuments(active),
+    ]);
+    res.json({ success: true, products, totalPages: Math.ceil(total / limit), currentPage: page });
+});
+
 export const getProductById = expressAsyncHandler(async (req, res, next) => {
     const ProductModel = getLocalProductModel();
     if (!ProductModel)
         return next(new ErrorResponse("Product model not found", 500));
 
-    const { id } = req.params;
+    const reference = req.params.id;
+    const key = reference.toLowerCase();
+    const isId = productIdPattern.test(key);
+    let match = isId ? { _id: key } : isProductSlug(key) ? { slug: key } : null;
+    if (!match) return next(new ErrorResponse("Product not found", 404));
+    if (!isId && productImportSuffix.test(key)) {
+        const alias = await ProductModel.findOne({ legacySlugs: key }).select("_id").lean();
+        if (alias) match = { _id: alias._id };
+    }
 
-    const product = await ProductModel.findOne({ _id: id, isArchived: { $ne: true } })
-        .populate("category")
-        .populate("vendor", "name description image");
+    const view = readView(req.query, ["detail"]);
+    const productQuery = ProductModel.findOne({ ...match, isArchived: { $ne: true } });
+    if (view) {
+        productQuery.select("name slug productType description details.title details.contentHTML price minPrice maxPrice badges category stock hasVariants variants._id variants.name variants.color variants.price variants.stock variants.active variants.imageIndex variants.imageIndices image images.url images.filePath requiresPrescription seoTitle metaDescription brand packSize options catalogMode")
+            .populate("category", "name slug");
+    } else productQuery.populate("category").populate("vendor", "name description image");
+    const product = await productQuery;
     if (!product) return next(new ErrorResponse("Product not found", 404));
 
     const { price: effectivePrice, promotion } = await getEffectivePrice(
@@ -114,6 +156,7 @@ export const getProductById = expressAsyncHandler(async (req, res, next) => {
     return res.status(200).json({
         success: true,
         message: "Product fetched successfully",
+        ...(!isId && product.slug !== key && { redirectedFrom: key }),
         product: {
             ...product.toObject(),
             id: product._id,

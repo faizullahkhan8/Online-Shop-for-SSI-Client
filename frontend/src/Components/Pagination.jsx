@@ -1,6 +1,6 @@
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from "lucide-react";
 
-const Pagination = ({ currentPage = 1, totalPages = 1, onPageChange }) => {
+const Pagination = ({ currentPage = 1, totalPages = 1, onPageChange, disabled = false }) => {
     totalPages = Math.max(1, Math.floor(Number(totalPages) || 1));
     currentPage = Math.min(totalPages, Math.max(1, Math.floor(Number(currentPage) || 1)));
     if (totalPages <= 1) return null;
@@ -35,7 +35,7 @@ const Pagination = ({ currentPage = 1, totalPages = 1, onPageChange }) => {
         <nav aria-label="Pagination" className="flex justify-center items-center gap-1.5 mt-10">
             <button
                 onClick={() => onPageChange?.(1)}
-                disabled={currentPage === 1}
+                disabled={disabled || currentPage === 1}
                 className="w-11 h-11 rounded-xl flex items-center justify-center text-gray-400 hover:text-primary hover:bg-primary-pale disabled:opacity-30 disabled:cursor-not-allowed transition-all"
                 aria-label="First page"
             >
@@ -43,7 +43,7 @@ const Pagination = ({ currentPage = 1, totalPages = 1, onPageChange }) => {
             </button>
             <button
                 onClick={() => onPageChange?.(Math.max(1, currentPage - 1))}
-                disabled={currentPage === 1}
+                disabled={disabled || currentPage === 1}
                 className="w-11 h-11 rounded-xl flex items-center justify-center text-gray-500 hover:text-primary hover:bg-primary-pale disabled:opacity-30 disabled:cursor-not-allowed transition-all"
                 aria-label="Previous page"
             >
@@ -60,8 +60,9 @@ const Pagination = ({ currentPage = 1, totalPages = 1, onPageChange }) => {
                         key={page}
                         aria-current={currentPage === page ? "page" : undefined}
                         aria-label={`Page ${page}`}
+                        disabled={disabled}
                         onClick={() => onPageChange?.(page)}
-                        className={`w-11 h-11 rounded-xl flex items-center justify-center text-sm font-bold transition-all ${
+                        className={`w-11 h-11 rounded-xl flex items-center justify-center text-sm font-bold transition-all disabled:opacity-60 ${
                             currentPage === page
                                 ? "bg-primary text-white shadow-md shadow-primary/20"
                                 : "text-gray-600 hover:bg-primary-pale hover:text-primary"
@@ -74,7 +75,7 @@ const Pagination = ({ currentPage = 1, totalPages = 1, onPageChange }) => {
 
             <button
                 onClick={() => onPageChange?.(Math.min(totalPages, currentPage + 1))}
-                disabled={currentPage === totalPages}
+                disabled={disabled || currentPage === totalPages}
                 className="w-11 h-11 rounded-xl flex items-center justify-center text-gray-500 hover:text-primary hover:bg-primary-pale disabled:opacity-30 disabled:cursor-not-allowed transition-all"
                 aria-label="Next page"
             >
@@ -82,7 +83,7 @@ const Pagination = ({ currentPage = 1, totalPages = 1, onPageChange }) => {
             </button>
             <button
                 onClick={() => onPageChange?.(totalPages)}
-                disabled={currentPage === totalPages}
+                disabled={disabled || currentPage === totalPages}
                 className="w-11 h-11 rounded-xl flex items-center justify-center text-gray-400 hover:text-primary hover:bg-primary-pale disabled:opacity-30 disabled:cursor-not-allowed transition-all"
                 aria-label="Last page"
             >

@@ -58,7 +58,7 @@ const CategoriesListPage = () => {
         }));
     };
 
-    const { data: categoriesData, loading: getAllCategoriesLoading, error: queryError } = useGetAllCategories();
+    const { data: categoriesData, loading: getAllCategoriesLoading, error: queryError } = useGetAllCategories(null);
     const categories = categoriesData?.categories || [];
 
     const { deleteCategory, loading: deleteCategoryLoading } = useDeleteCategory();

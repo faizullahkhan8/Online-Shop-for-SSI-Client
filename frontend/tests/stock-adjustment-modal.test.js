@@ -57,7 +57,7 @@ it("previews safe stock changes, guards double submits and preserves request ide
             const urls = []; let posted;
             globalThis.stockTestGet = async url => {
                 urls.push(url);
-                return { data: url === "/products/all" ? { success: true, products: [inventory], totalPages: 1 } : { success: true, product: { ...inventory, stock: 15 } } };
+                return { data: url === "/products/admin" ? { success: true, products: [inventory], totalPages: 1 } : { success: true, product: { ...inventory, stock: 15 } } };
             };
             globalThis.stockTestPost = async (url, body) => { posted = { url, body }; inventory = { ...inventory, stock: 20, revision: 2 }; return { data: { success: true, product: inventory } }; };
             const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });

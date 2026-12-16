@@ -1,53 +1,58 @@
+import { categoryPath } from "../utils/categoryPath";
+import { productPath } from "../utils/productPath";
 import { createPortal } from "react-dom";
 import { useDialog } from "../hooks/useDialog";
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useRef, useMemo } from "react";
+import { useDebouncedSearch, useSlowSearch } from "../hooks/useCatalogSearch";
 import { useNavigate } from "react-router-dom";
 import {
     Search,
     X,
     TrendingUp,
     ArrowUpRight,
-    Loader2,
     Package,
     Layers,
     ChevronRight,
-    Sparkles,
 } from "lucide-react";
-import { useGetAllProducts } from "../api/hooks/product.api";
+import { useCatalogProducts } from "../api/hooks/product.api";
 import { useGetAllCategories } from "../api/hooks/category.api";
 import { getImageUrl, handleImageError } from "../utils/imageHelper";
 
 const RECENT_SEARCHES_KEY = "zada_recent_searches";
 
-const SearchModal = ({ isOpen, onClose }) => {
+function OpenSearchModal({ onClose }) {
     const navigate = useNavigate();
     const inputRef = useRef(null);
     const modalRef = useRef(null);
-    useDialog(isOpen, onClose, modalRef);
+    useDialog(true, onClose, modalRef);
 
     const [searchTerm, setSearchTerm] = useState("");
     const [debouncedQuery, setDebouncedQuery] = useState("");
-    const [recentSearches, setRecentSearches] = useState([]);
-    const [searchResults, setSearchResults] = useState([]);
-    const [trendingProducts, setTrendingProducts] = useState([]);
-    const [isSearching, setIsSearching] = useState(false);
-    const { getAllProducts } = useGetAllProducts();
-    const { data: categoriesData } = useGetAllCategories();
-    const allCategories = categoriesData?.categories || [];
-
-    // 1. Load Recent Searches from LocalStorage
-    useEffect(() => {
-        if (isOpen) {
-            try {
-                const stored = localStorage.getItem(RECENT_SEARCHES_KEY);
-                if (stored) {
-                    setRecentSearches(JSON.parse(stored));
-                }
-            } catch (err) {
-                console.error("Failed to load recent searches:", err);
-            }
+    const [recentSearches, setRecentSearches] = useState(() => {
+        try {
+            const stored = JSON.parse(localStorage.getItem(RECENT_SEARCHES_KEY) || "[]");
+            return Array.isArray(stored) ? stored.filter(term => typeof term === "string" && term.length <= 250).slice(0, 6) : [];
+        } catch {
+            return [];
         }
-    }, [isOpen]);
+    });
+    const [composing, setComposing] = useState(false);
+    useDebouncedSearch(searchTerm, debouncedQuery, setDebouncedQuery, !composing);
+    const { data, refreshing, loading, isPlaceholderData, error, refetch } = useCatalogProducts({
+        search: debouncedQuery,
+        limit: 8,
+        suggestions: "true",
+        sort: debouncedQuery ? "relevance" : "bestselling",
+    });
+    const slowSearch = useSlowSearch(refreshing);
+    const products = data?.products;
+    const { data: categoriesData } = useGetAllCategories();
+    const allCategories = categoriesData?.categories;
+    const changeSearch = text => {
+        const value = text.slice(0, 250);
+        setSearchTerm(value);
+        if (!value && !composing) setDebouncedQuery("");
+    };
 
     // Save recent search
     const addRecentSearch = (term) => {
@@ -84,116 +89,37 @@ const SearchModal = ({ isOpen, onClose }) => {
         }
     };
 
-    // 2. Fetch Initial Trending Products & Categories on Mount / Open
-    useEffect(() => {
-        if (isOpen) {
-            // Fetch popular / trending products
-            getAllProducts({ limit: 8 }).then((res) => {
-                if (res?.products) {
-                    setTrendingProducts(res.products);
-                }
-            });
-
-
-            // Auto-focus input
-            setTimeout(() => {
-                inputRef.current?.focus();
-            }, 100);
-
-            // Prevent background scrolling
-            document.body.style.overflow = "hidden";
-        } else {
-            document.body.style.overflow = "unset";
-            setSearchTerm("");
-            setDebouncedQuery("");
-        }
-
-        return () => {
-            document.body.style.overflow = "unset";
-        };
-    }, [isOpen]);
-
-    // 3. Debounce search input typing (250ms)
-    useEffect(() => {
-        const timer = setTimeout(() => {
-            setDebouncedQuery(searchTerm.trim());
-        }, 250);
-        return () => clearTimeout(timer);
-    }, [searchTerm]);
-
-    // 4. Perform Live Search when debouncedQuery changes
-    useEffect(() => {
-        if (!debouncedQuery) {
-            setSearchResults([]);
-            setIsSearching(false);
-            return;
-        }
-
-        let isMounted = true;
-        setIsSearching(true);
-
-        getAllProducts({ search: debouncedQuery, limit: 12 })
-            .then((res) => {
-                if (isMounted) {
-                    setSearchResults(res?.products || []);
-                }
-            })
-            .catch(() => {
-                if (isMounted) setSearchResults([]);
-            })
-            .finally(() => {
-                if (isMounted) setIsSearching(false);
-            });
-
-        return () => {
-            isMounted = false;
-        };
-    }, [debouncedQuery]);
-
     // 5. Generate matching search phrase suggestions based on search query and products
     const matchingSuggestions = useMemo(() => {
         if (!debouncedQuery) return [];
         const suggestions = new Set();
 
         // Add direct product title variations
-        searchResults.forEach((p) => {
+        (products || []).forEach((p) => {
             if (p.name) {
                 suggestions.add(p.name);
             }
         });
 
         // Add matching category names
-        allCategories.forEach((cat) => {
+        (allCategories || []).forEach((cat) => {
             if (cat.name?.toLowerCase().includes(debouncedQuery.toLowerCase())) {
                 suggestions.add(cat.name);
             }
         });
 
         return Array.from(suggestions).slice(0, 8);
-    }, [debouncedQuery, searchResults, allCategories]);
+    }, [debouncedQuery, products, allCategories]);
 
     // 6. Matching Categories based on search query
     const matchingCategories = useMemo(() => {
         if (!debouncedQuery) {
-            return allCategories.slice(0, 6);
+            return (allCategories || []).slice(0, 6);
         }
-        return allCategories
+        return (allCategories || [])
             .filter((c) => c.name?.toLowerCase().includes(debouncedQuery.toLowerCase()))
             .slice(0, 6);
     }, [debouncedQuery, allCategories]);
-
-    // Handle Keyboard events (Escape to close, Enter to submit search)
-    useEffect(() => {
-        const handleKeyDown = (e) => {
-            if (e.key === "Escape") {
-                onClose();
-            }
-        };
-        if (isOpen) {
-            window.addEventListener("keydown", handleKeyDown);
-        }
-        return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [isOpen, onClose]);
 
     // Navigation handlers
     const handleProductClick = (product) => {
@@ -201,7 +127,7 @@ const SearchModal = ({ isOpen, onClose }) => {
             addRecentSearch(searchTerm.trim());
         }
         onClose();
-        navigate(`/product/${product._id || product.id}`);
+        navigate(productPath(product));
     };
 
     const handleCategoryClick = (category) => {
@@ -209,25 +135,23 @@ const SearchModal = ({ isOpen, onClose }) => {
             addRecentSearch(searchTerm.trim());
         }
         onClose();
-        navigate(`/products?category=${encodeURIComponent(category._id)}`);
+        navigate(categoryPath(category));
     };
 
     const handleSuggestionClick = (queryText) => {
-        setSearchTerm(queryText);
+        changeSearch(queryText);
         addRecentSearch(queryText);
     };
 
     const handleSubmitSearch = (e) => {
         e?.preventDefault();
-        if (!searchTerm.trim()) return;
+        if (composing || !searchTerm.trim()) return;
         addRecentSearch(searchTerm.trim());
         onClose();
         navigate(`/products?search=${encodeURIComponent(searchTerm.trim())}`);
     };
 
-    if (!isOpen) return null;
-
-    const displayProducts = debouncedQuery ? searchResults : trendingProducts;
+    const displayProducts = products || [];
 
     return createPortal(
         <div className="fixed inset-0 z-[1000] flex items-start justify-center p-3 sm:p-4 md:pt-14 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
@@ -250,21 +174,22 @@ const SearchModal = ({ isOpen, onClose }) => {
                         <input
                             aria-label="Search products"
                             ref={inputRef}
-                            type="text"
+                            type="search"
+                            maxLength={250}
                             value={searchTerm}
-                            onChange={(e) => setSearchTerm(e.target.value)}
+                            onChange={event => changeSearch(event.target.value)}
+                            onCompositionStart={() => setComposing(true)}
+                            onCompositionEnd={() => setComposing(false)}
                             placeholder="Search for Medicines & more..."
-                            className="w-full h-11 pl-11 pr-20 text-sm font-medium text-gray-900 bg-gray-50/80 hover:bg-gray-50 focus:bg-white rounded-xl border border-gray-200 focus:border-primary focus:ring-4 focus:ring-primary/10 outline-none transition-all placeholder:text-gray-400"
+                            className="w-full h-11 pl-11 pr-28 text-sm font-medium text-gray-900 bg-gray-50/80 hover:bg-gray-50 focus:bg-white rounded-xl border border-gray-200 focus:border-primary focus:ring-4 focus:ring-primary/10 outline-none transition-all placeholder:text-gray-500 [&::-webkit-search-cancel-button]:hidden"
                         />
-                        <div className="absolute right-3 flex items-center gap-1.5">
-                            {isSearching ? (
-                                <Loader2 size={16} className="animate-spin text-primary mr-1" />
-                            ) : searchTerm ? (
+                        <div className="absolute right-3 flex items-center gap-0.5">
+                            {searchTerm ? (
                                 <button
                                     type="button"
-                                    onClick={() => setSearchTerm("")}
-                                    className="p-1 rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-200/60 transition-colors cursor-pointer"
-                                    title="Clear"
+                                    onClick={() => { changeSearch(""); inputRef.current?.focus(); }}
+                                    className="grid size-11 place-items-center rounded-lg text-gray-600 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-primary-dark"
+                                    aria-label="Clear search"
                                 >
                                     <X size={14} />
                                 </button>
@@ -272,8 +197,8 @@ const SearchModal = ({ isOpen, onClose }) => {
                             <button
                                 type="button"
                                 onClick={onClose}
-                                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition-colors cursor-pointer"
-                                title="Close Modal (Esc)"
+                                className="grid size-11 place-items-center rounded-lg text-gray-600 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-primary-dark"
+                                aria-label="Close search"
                             >
                                 <X size={18} />
                             </button>
@@ -302,10 +227,11 @@ const SearchModal = ({ isOpen, onClose }) => {
                                 {recentSearches.map((term, idx) => (
                                     <div
                                         key={idx}
-                                        onClick={() => handleSuggestionClick(term)}
-                                        className="group inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gray-100/80 hover:bg-primary-pale text-xs font-semibold text-gray-700 hover:text-primary transition-colors cursor-pointer border border-transparent hover:border-primary-light"
+                                        className="group inline-flex min-w-0 max-w-full items-center gap-1.5 px-3 py-1.5 rounded-full bg-gray-100/80 hover:bg-primary-pale text-xs font-semibold text-gray-700 hover:text-primary transition-colors cursor-pointer border border-transparent hover:border-primary-light"
                                     >
-                                        <span>{term}</span>
+                                        <button type="button" onClick={() => handleSuggestionClick(term)} className="min-w-0 truncate text-left">
+                                            {term}
+                                        </button>
                                         <button aria-label="Remove item"
                                             type="button"
                                             onClick={(e) => removeRecentSearch(e, term)}
@@ -332,7 +258,7 @@ const SearchModal = ({ isOpen, onClose }) => {
                             )}
                         </h4>
                         <div className="flex flex-wrap gap-2">
-                            {(debouncedQuery ? matchingSuggestions : trendingProducts.map(product => product.name).filter(Boolean)).map(
+                            {(debouncedQuery ? (isPlaceholderData ? [] : matchingSuggestions) : displayProducts.map(product => product.name).filter(Boolean)).map(
                                 (item, idx) => (
                                     <button
                                         key={idx}
@@ -355,44 +281,41 @@ const SearchModal = ({ isOpen, onClose }) => {
                         <div className="flex items-center justify-between">
                             <h4 className="text-xs font-bold text-gray-500 uppercase tracking-wider flex items-center gap-1.5">
                                 <Package size={13} className="text-primary" />
-                                {debouncedQuery ? "Matching Products" : "Trending Products"}
+                                {isPlaceholderData ? "Products" : debouncedQuery ? "Matching Products" : "Trending Products"}
                             </h4>
-                            {debouncedQuery && searchResults.length > 0 && (
+                            {debouncedQuery && !isPlaceholderData && displayProducts.length > 0 && (
                                 <button
                                     onClick={handleSubmitSearch}
                                     className="text-xs font-bold text-primary hover:text-primary-dark flex items-center gap-0.5 cursor-pointer"
                                 >
-                                    View all ({searchResults.length}) <ChevronRight size={13} />
+                                    View all ({data.totalProducts}) <ChevronRight size={13} />
                                 </button>
                             )}
                         </div>
 
-                        {isSearching ? (
-                            <div className="flex flex-col items-center justify-center py-10 text-gray-400 gap-2">
-                                <Loader2 size={24} className="animate-spin text-primary" />
-                                <span className="text-xs">Searching pharmacy database...</span>
+                        {slowSearch && <p role="status" className="text-xs text-gray-600">Updating…</p>}
+                        {error ? (
+                            <div role="alert" className="rounded-xl border border-gray-200 p-4 text-sm text-gray-700">
+                                Search could not load. <button type="button" onClick={() => refetch()} className="font-semibold text-primary-dark underline">Try again</button>
                             </div>
                         ) : displayProducts.length > 0 ? (
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
                                 {displayProducts.slice(0, 8).map((product) => {
-                                    const variantPrices = (product.variants || [])
-                                        .filter((variant) => variant.active !== false)
-                                        .map((variant) => Number(variant.price))
-                                        .filter(Number.isFinite);
-                                    const lowestPrice = variantPrices.length ? Math.min(...variantPrices) : Number(product.price);
-                                    const highestPrice = variantPrices.length ? Math.max(...variantPrices) : lowestPrice;
-                                    const hasDiscount = Number.isFinite(product.effectivePrice) && product.effectivePrice < lowestPrice;
+                                    const lowestPrice = product.effectivePrice;
+                                    const highestPrice = product.effectiveMaxPrice;
+                                    const hasDiscount = lowestPrice < product.regularPrice;
                                     return (
-                                        <div
-                                            key={product._id || product.id}
+                                        <button
+                                            key={product._id}
+                                            type="button"
                                             onClick={() => handleProductClick(product)}
-                                            className="flex items-center gap-3 p-2.5 rounded-xl border border-gray-200/90 hover:border-primary/60 bg-white hover:bg-primary-pale/20 transition-all cursor-pointer group shadow-2xs hover:shadow-xs"
+                                            className="flex items-center gap-3 p-2.5 rounded-xl border border-gray-200/90 hover:border-primary/60 bg-white hover:bg-primary-pale/20 transition-all text-left cursor-pointer group shadow-2xs hover:shadow-xs focus-visible:outline-2 focus-visible:outline-primary-dark"
                                         >
                                             {/* Product Image */}
                                             <div className="w-13 h-13 sm:w-14 sm:h-14 rounded-lg bg-gray-50 border border-gray-100 flex items-center justify-center p-1 shrink-0 overflow-hidden group-hover:scale-105 transition-transform">
                                                 <img
-                                                    src={getImageUrl(product.image || product.images?.[0]?.filePath, "product")}
-                                                    alt={product.name}
+                                                    src={getImageUrl(product.image, "product")}
+                                                    alt="" loading="lazy"
                                                     onError={(e) => handleImageError(e, "product")}
                                                     className="w-full h-full object-contain"
                                                 />
@@ -405,20 +328,24 @@ const SearchModal = ({ isOpen, onClose }) => {
                                                 </h5>
                                                 <div className="flex items-baseline gap-1.5 mt-1">
                                                     <span className="text-xs font-extrabold text-red-600">
-                                                        Rs. {(hasDiscount ? product.effectivePrice : lowestPrice).toLocaleString()}{!hasDiscount && highestPrice > lowestPrice ? ` – ${highestPrice.toLocaleString()}` : ""}
+                                                        Rs. {lowestPrice.toLocaleString()}{highestPrice > lowestPrice ? ` – ${highestPrice.toLocaleString()}` : ""}
                                                     </span>
                                                     {hasDiscount && (
                                                         <span className="text-xs text-gray-400 line-through">
-                                                            Rs. {lowestPrice.toLocaleString()}
+                                                            Rs. {product.regularPrice.toLocaleString()}
                                                         </span>
                                                     )}
                                                 </div>
+                                                <div className="mt-1 flex flex-wrap gap-x-2 text-xs text-gray-700">
+                                                    {!product.inStock && <span>Out of stock</span>}
+                                                    {product.requiresPrescription === true && <span>Prescription required</span>}
+                                                </div>
                                             </div>
-                                        </div>
+                                        </button>
                                     );
                                 })}
                             </div>
-                        ) : (
+                        ) : !loading && !isPlaceholderData ? (
                             <div className="py-8 text-center bg-gray-50 rounded-xl border border-dashed border-gray-200">
                                 <Package size={28} className="mx-auto text-gray-300 mb-2" />
                                 <p className="text-xs font-bold text-gray-700">
@@ -428,7 +355,7 @@ const SearchModal = ({ isOpen, onClose }) => {
                                     Try searching by generic name, brand, or therapeutic category
                                 </p>
                             </div>
-                        )}
+                        ) : null}
                     </div>
 
                     {/* Section 4: Trending Categories */}
@@ -466,12 +393,12 @@ const SearchModal = ({ isOpen, onClose }) => {
                 {/* -- 3. Modal Footer -- */}
                 {debouncedQuery && (
                     <div className="p-3 bg-gray-50 border-t border-gray-100 flex items-center justify-between">
-                        <span className="text-xs text-gray-500">
-                            Showing results for <span className="font-bold text-gray-800">"{debouncedQuery}"</span>
+                        <span className="min-w-0 break-words pr-3 text-xs text-gray-600">
+                            Search for <span className="font-bold text-gray-800">"{searchTerm.trim()}"</span>
                         </span>
                         <button
                             onClick={handleSubmitSearch}
-                            className="px-4 py-1.5 rounded-lg bg-primary hover:bg-primary-dark text-white text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 shadow-xs"
+                            className="shrink-0 px-4 py-1.5 rounded-lg bg-primary hover:bg-primary-dark text-white text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 shadow-xs"
                         >
                             View All Results <ChevronRight size={13} />
                         </button>
@@ -480,6 +407,8 @@ const SearchModal = ({ isOpen, onClose }) => {
             </div>
         </div>
     , document.body);
-};
+}
 
-export default SearchModal;
+export default function SearchModal({ isOpen, onClose }) {
+    return isOpen ? <OpenSearchModal onClose={onClose} /> : null;
+}

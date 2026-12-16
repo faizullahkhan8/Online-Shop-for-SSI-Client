@@ -150,6 +150,16 @@ export const useDeleteProduct = () => {
     return { deleteProduct, loading: mutation.isPending };
 };
 
+export function useProductRecommendations(id) {
+    return useQuery({
+        queryKey: ["products", id, "recommendations"],
+        enabled: typeof id === "string" && /^[a-f0-9]{24}$/i.test(id),
+        queryFn: async ({ signal }) => (await apiClient.get(`/products/${id}/recommendations`, { signal })).data,
+        retry: false,
+        staleTime: 30000,
+    });
+}
+
 export const useGetProductById = (defaultId = null) => {
     const queryClient = useQueryClient();
 
@@ -157,7 +167,7 @@ export const useGetProductById = (defaultId = null) => {
     const { data, isLoading: loading, error } = useQuery({
         queryKey: ["products", defaultId],
         queryFn: async () => {
-            const response = await apiClient.get(PRODUCT_ROUTES.GET_BY_ID + "/" + defaultId);
+            const response = await apiClient.get(PRODUCT_ROUTES.GET_BY_ID + "/" + defaultId, { params: { view: "detail" } });
             if (response.data && response.data.product) {
                 response.data.product = { ...response.data.product, id: response.data.product._id };
             }
@@ -174,7 +184,7 @@ export const useGetProductById = (defaultId = null) => {
             return await queryClient.fetchQuery({
                 queryKey: ["products", id],
                 queryFn: async () => {
-                    const response = await apiClient.get(PRODUCT_ROUTES.GET_BY_ID + "/" + id);
+                    const response = await apiClient.get(PRODUCT_ROUTES.GET_BY_ID + "/" + id, { params: { view: "detail" } });
                     if (response.data && response.data.product) {
                         response.data.product = { ...response.data.product, id: response.data.product._id };
                     }
@@ -211,6 +221,14 @@ export const useProductForEdit = id => {
     };
 };
 
+export const useAdminProducts = params => useQuery({
+    queryKey: ["products", "admin-list", params],
+    queryFn: async ({ signal }) => (await apiClient.get("/products/admin", { params, signal, timeout: 10000 })).data,
+    placeholderData: (previous, previousQuery) => previousQuery?.queryKey[2]?.archived === params.archived ? previous : undefined,
+    gcTime: 120000,
+    retry: (count, error) => count < 1 && (!error.response || error.response.status >= 500),
+});
+
 export const useRestoreProduct = () => {
     const client = useQueryClient();
     const mutation = useMutation({ mutationFn: async id => (await apiClient.post(`/products/${id}/restore`)).data,
@@ -221,16 +239,19 @@ export const useRestoreProduct = () => {
 
 export const useCatalogProducts = params => {
     const query = useQuery({
-        queryKey: ["products", "catalog", params],
-        queryFn: async ({ signal }) => (await apiClient.get(PRODUCT_ROUTES.GET_ALL, {
-            params, signal,
+        queryKey: ["products", "storefront", params],
+        queryFn: async ({ signal }) => (await apiClient.get("/products/storefront", {
+            params, signal, timeout: 10000,
             paramsSerializer: values => {
                 const search = new URLSearchParams();
                 Object.entries(values).forEach(([key, value]) => (Array.isArray(value) ? value : [value]).forEach(item => search.append(key, String(item))));
                 return search.toString();
             },
         })).data,
-        placeholderData: previous => previous,
+        placeholderData: previous => (params.facets === "true" || params.search) ? previous : undefined,
+        staleTime: 20000,
+        gcTime: 120000,
+        retry: (attempt, error) => attempt === 0 && (!error.response || error.response.status >= 500),
     });
     return { ...query, loading: query.isPending, refreshing: query.isFetching };
 };

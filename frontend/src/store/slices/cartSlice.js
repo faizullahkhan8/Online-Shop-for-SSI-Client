@@ -29,6 +29,7 @@ const cartSlice = createSlice({
                 const finalQty = newItem.stock !== undefined && qty > newItem.stock ? newItem.stock : qty;
                 state.items.push({
                     _id: newItem._id,
+                    ...(newItem.slug && { slug: newItem.slug }),
                     cartKey,
                     variantId: newItem.variantId,
                     variantName: newItem.variantName,
@@ -43,6 +44,7 @@ const cartSlice = createSlice({
                     selected: true, // New items are selected by default
                 });
             } else {
+                if (newItem.slug) existingItem.slug = newItem.slug;
                 if (newItem.stock !== undefined) existingItem.stock = Number(newItem.stock);
                 existingItem.price = Number(priceToUse);
                 const potentialQty = existingItem.quantity + qty;

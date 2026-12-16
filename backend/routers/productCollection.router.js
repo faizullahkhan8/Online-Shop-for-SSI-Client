@@ -143,7 +143,7 @@ router.get("/:slug", asyncHandler(async (req, res) => {
     const preserveProductOrder = sort === "collection";
     const [result, categories] = await Promise.all([
         searchCatalog({ page, search, limit: "12", sort: preserveProductOrder ? undefined : sort }, {
-            productIds: productIds.map(String), preserveProductOrder,
+            storefront: true, productIds: productIds.map(String), preserveProductOrder,
             prescriptionRequired: rx === "all" ? undefined : rx === "required", exactCategoryId: category,
         }),
         collectionCategories(productIds),

@@ -37,11 +37,11 @@ export const useCreateCategory = () => {
     return { createCategory, loading: mutation.isPending };
 };
 
-export const useGetAllCategories = () => {
+export const useGetAllCategories = (view = "summary") => {
     const { data, isLoading: loading, error, refetch } = useQuery({
-        queryKey: ["categories"],
+        queryKey: ["categories", view],
         queryFn: async () => {
-            const response = await apiClient.get(CATEGORY_ROUTES.GET_ALL);
+            const response = await apiClient.get(CATEGORY_ROUTES.GET_ALL, { params: view ? { view } : undefined });
             return response.data;
         }
     });
@@ -59,7 +59,7 @@ export const useGetAllCategories = () => {
         }
     };
 
-    return { getAllCategories, loading, data, error };
+    return { getAllCategories, loading, data, error, refetch };
 };
 
 export const useDeleteCategory = () => {

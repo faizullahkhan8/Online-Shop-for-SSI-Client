@@ -1,3 +1,4 @@
+import { productPath } from "../../utils/productPath";
 import { memo } from "react";
 import { Clock, Tag, ChevronRight } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -140,7 +141,7 @@ const PromotionCard = ({ deal, currentTime }) => {
                             return (
                                 <Link
                                     key={product._id}
-                                    to={`/product/${product._id}`}
+                                    to={productPath(product)}
                                     className="group/product bg-white border border-gray-200 rounded-lg p-3 hover:border-blue-500 hover:shadow-md transition-all w-[200px] flex flex-col"
                                 >
                                     <div className="relative">

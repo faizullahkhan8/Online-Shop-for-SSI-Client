@@ -34,8 +34,25 @@ it("browses only the selected variant images, resets on switching and keeps the 
                 const redBrowses = main() === "https://example.test/3";
                 await act(async () => { renderer.root.findAllByType("button").find(node => node.children.includes("ADD TO CART")).props.onClick(); });
                 const cartMain = globalThis.variantGalleryAction.payload.image === "image-2" && globalThis.variantGalleryAction.payload.variantId === "red";
-                return { initial, browses, switches, redBrowses, cartMain };
-            } finally { await act(async () => { renderer?.unmount(); }); delete globalThis.variantGalleryProduct; delete globalThis.variantGalleryAction; }
+                await act(async () => { renderer.unmount(); });
+                globalThis.variantGalleryProduct = { ...globalThis.variantGalleryProduct, variants: [] };
+                globalThis.recommendationFixture = {
+                    boughtTogether: [{ _id: "p2", name: "Companion", price: 50, effectivePrice: 0, stock: 1 }],
+                    related: [{ _id: "p3", name: "Related", price: 20, stock: 1 }],
+                };
+                globalThis.bundleActions = [];
+                await act(async () => { renderer = create(<MemoryRouter><ProductDetail /></MemoryRouter>); });
+                const relatedVisible = renderer.root.findAllByType("h2").some(node => node.props.id === "related-products-heading");
+                const bundleButton = renderer.root.findAllByType("button").find(node => node.children.includes("Add all to cart"));
+                await act(async () => { bundleButton.props.onClick(); });
+                const addsBundle = globalThis.bundleActions.map(action => [action.payload._id, action.payload.quantity, action.payload.effectivePrice ?? action.payload.price]);
+                globalThis.cartFixture = [{ _id: "p2", quantity: 1 }];
+                await act(async () => { bundleButton.props.onClick(); });
+                return { initial, browses, switches, redBrowses, cartMain, relatedVisible, addsBundle, blockedAtStock: globalThis.bundleActions.length === 2 };
+            } finally {
+                await act(async () => { renderer?.unmount(); });
+                for (const key of ["variantGalleryProduct", "variantGalleryAction", "recommendationFixture", "bundleActions", "cartFixture"]) delete globalThis[key];
+            }
         }
     ` }, bundle: true, platform: "node", format: "esm", jsx: "automatic", write: false, define: { "import.meta.env": "{}" },
         plugins: [{ name: "gallery-test-boundaries", setup(plugin) {
@@ -45,11 +62,11 @@ it("browses only the selected variant images, resets on switching and keeps the 
             plugin.onResolve({ filter: /Components\/ProductCard$/ }, () => ({ path: "card", namespace: "gallery-test" }));
             plugin.onResolve({ filter: /^react-redux$/ }, () => ({ path: "redux", namespace: "gallery-test" }));
             plugin.onResolve({ filter: /^react-toastify$/ }, () => ({ path: "toast", namespace: "gallery-test" }));
-            plugin.onLoad({ filter: /.*/, namespace: "gallery-test" }, args => ({ contents: args.path === "product" ? 'export const useGetProductById = () => ({ data: { product: globalThis.variantGalleryProduct }, loading: false }); export const useGetAllProducts = () => ({ data: { products: [] } });'
+            plugin.onLoad({ filter: /.*/, namespace: "gallery-test" }, args => ({ contents: args.path === "product" ? 'export const useGetProductById = () => ({ data: { product: globalThis.variantGalleryProduct }, loading: false }); export const useProductRecommendations = () => ({ data: globalThis.recommendationFixture });'
                 : args.path === "review" ? 'export const useGetProductReviews = () => ({ reviews: [], loading: false }); export const useAddReview = () => ({ addReview() {}, loading: false });'
                 : args.path === "user" ? 'export const useGetWishlist = () => ({ data: { wishlist: [] } }); export const useAddToWishlist = () => ({ addToWishlist() {} }); export const useRemoveFromWishlist = () => ({ removeFromWishlist() {} });'
-                : args.path === "redux" ? 'export const useSelector = select => select({ auth: { user: null }, cart: { items: [] } }); export const useDispatch = () => action => { globalThis.variantGalleryAction = action; };'
-                : args.path === "toast" ? 'export const toast = { success() {}, error() {} };'
+                : args.path === "redux" ? 'export const useSelector = select => select({ auth: { user: null }, cart: { items: [] } }); export const useDispatch = () => action => { globalThis.variantGalleryAction = action; globalThis.bundleActions?.push(action); }; export const useStore = () => ({ getState: () => ({ cart: { items: globalThis.cartFixture ?? [] } }) });'
+                : args.path === "toast" ? 'export const toast = { success() {}, error() {}, info() {} };'
                 : args.path === "html" ? 'export const safeHtml = () => "";'
                 : 'export default function Card() { return null; }' }));
         } }], banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
@@ -58,6 +75,9 @@ it("browses only the selected variant images, resets on switching and keeps the 
     try {
         const file = join(dir, "gallery.mjs"); await writeFile(file, bundle.outputFiles[0].text);
         const { exercise } = await import(pathToFileURL(file).href);
-        assert.deepEqual(await exercise(), { initial: true, browses: true, switches: true, redBrowses: true, cartMain: true });
+        assert.deepEqual(await exercise(), {
+            initial: true, browses: true, switches: true, redBrowses: true, cartMain: true,
+            relatedVisible: true, addsBundle: [["p1", 1, 100], ["p2", 1, 0]], blockedAtStock: true,
+        });
     } finally { await rm(dir, { recursive: true, force: true }); }
 });

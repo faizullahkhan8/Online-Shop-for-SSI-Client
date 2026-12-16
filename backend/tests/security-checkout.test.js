@@ -323,6 +323,442 @@ describe("P1 and P2 account, shopping, reporting, and socket regressions", { con
         const q = new URLSearchParams({ search: shared.name, availability: "in_stock", minPrice: "70", maxPrice: "80" }); assert.equal((await request(`/products/all?${q}`)).body.totalProducts, 1);
     });
 
+    it("recommends in-stock related products and bundles supported by distinct delivered buyers", async () => {
+        const anchor = await product();
+        const Product = db.getLocalProductModel();
+        const Order = db.getLocalOrderModel();
+        const medical = await db.getLocalCategoryModel().create({ name: "Test medicines" });
+        const otherCategory = await db.getLocalCategoryModel().create({ name: "Test delivery accessories" });
+        const [related, companion, repeatBuyerOnly, soldOut, archived, restricted, medicine] = await Product.create([
+            { name: "Related" }, { name: "Companion", category: otherCategory._id },
+            { name: "Repeat buyer only", category: otherCategory._id }, { name: "Sold out", stock: 0 },
+            { name: "Archived", isArchived: true }, { name: "Restricted" },
+            { name: "Medication", category: medical._id },
+        ].map(fields => ({ category: anchor.category, stock: 10, lowStock: 2, price: 100, ...fields })));
+        await Product.collection.updateOne({ _id: restricted._id }, { $set: { requiresPrescription: true } });
+        const order = (buyer, products, fields = {}) => ({
+            userId: buyer._id, status: "delivered", createdAt: new Date(),
+            items: [anchor, ...products].map(item => ({ product: item._id, quantity: 1 })),
+            ...fields,
+        });
+        const buyers = [admin, customer, other];
+        await Order.collection.insertMany([
+            ...buyers.map(buyer => order(buyer, [companion, companion, soldOut, archived, restricted, medicine])),
+            ...buyers.map(buyer => order(buyer, [repeatBuyerOnly], { status: "cancelled" })),
+            ...buyers.map(buyer => order(buyer, [], { items: [
+                { product: anchor._id, status: "cancelled", quantity: 1 },
+                { product: repeatBuyerOnly._id, quantity: 1 },
+            ] })),
+            ...buyers.map(buyer => order(buyer, [repeatBuyerOnly], { prescriptionId: anchor._id })),
+            ...buyers.map(() => order(customer, [repeatBuyerOnly])),
+        ]);
+        try {
+            const path = id => `/products/${id}/recommendations`;
+            const result = await request(path(anchor._id));
+            assert.equal(result.status, 200);
+            assert.deepEqual(result.body.boughtTogether.map(item => item._id), [String(companion._id)]);
+            assert.deepEqual(result.body.related.map(item => item._id), [String(related._id)]);
+            assert.ok(result.body.boughtTogether.every(item => !("userId" in item || "buyers" in item || "items" in item)));
+            assert.deepEqual((await request(path(medicine._id))).body, { boughtTogether: [], related: [] });
+            assert.equal((await request(path("invalid"))).status, 400);
+        } finally {
+            await Order.deleteMany({ "items.product": anchor._id });
+            await Product.deleteMany({ _id: { $in: [anchor, related, companion, repeatBuyerOnly, soldOut, archived, restricted, medicine].map(item => item._id) } });
+            await db.getLocalCategoryModel().deleteMany({ _id: { $in: [anchor.category, medical._id, otherCategory._id] } });
+        }
+    });
+
+    it("searches and filters the paginated admin product list across the catalog", async () => {
+        const name = `Admin catalog ${randomUUID()}`;
+        const Category = db.getLocalCategoryModel();
+        const root = await Category.create({ name: `${name} root` });
+        const child = await Category.create({ name: `${name} child`, parentId: root._id });
+        const Product = db.getLocalProductModel();
+        const common = { category: child._id, price: 25, lowStock: 5 };
+        const [withoutPhoto, withGallery, archived] = await Product.create([
+            { ...common, name: `${name} A`, stock: 5, image: "  " },
+            { ...common, name: `${name} B`, stock: 0, image: "", images: [{ url: "https://example.test/b.webp", fileId: "gallery-b", filePath: "/b.webp" }],
+                variants: [{ name: "Variant", sku: `${name}-variant`, price: 25 }] },
+            { ...common, name: `${name} C`, stock: 8, image: "/c.webp", isArchived: true },
+        ]);
+        await Product.collection.updateOne({ _id: withoutPhoto._id }, { $set: { sku: `${name}.root` } });
+        await Product.collection.updateOne({ _id: withoutPhoto._id }, { $unset: { lowStock: "" } });
+
+        const params = new URLSearchParams({ search: name, category: String(root._id) });
+        const path = `/products/admin?${params}`;
+        assert.notEqual((await request(path)).status, 200);
+        assert.notEqual((await request(path, { cookie: customerAuth.cookie })).status, 200);
+        const get = extras => {
+            const query = new URLSearchParams(params);
+            for (const [key, value] of Object.entries(extras)) query.set(key, value);
+            return request(`/products/admin?${query}`, { cookie: adminAuth.cookie });
+        };
+        const paged = await get({ limit: "1", page: "2" });
+        assert.equal(paged.status, 200);
+        assert.equal(paged.body.totalProducts, 2);
+        assert.equal(paged.body.totalPages, 2);
+        assert.equal(paged.body.products.length, 1);
+        assert.equal(paged.body.products[0].category.name, child.name);
+        const bySku = await get({ search: `${name}.root`, stock: "low_stock", image: "without_image" });
+        assert.deepEqual(bySku.body.products.map(p => p._id), [String(withoutPhoto._id)]);
+        const byVariant = await get({ search: `${name}-variant`, image: "with_image", stock: "out_of_stock" });
+        assert.deepEqual(byVariant.body.products.map(p => p._id), [String(withGallery._id)]);
+        assert.deepEqual((await get({ archived: "1", image: "with_image" })).body.products.map(p => p._id), [String(archived._id)]);
+        assert.equal((await get({ image: "unknown" })).status, 400);
+        assert.equal((await get({ limit: "101" })).status, 400);
+        await Product.collection.updateOne({ _id: withGallery._id }, { $set: { requiresPrescription: false } });
+        const needsReview = await get({ prescriptionReview: "1", summary: "true" });
+        assert.deepEqual(needsReview.body.products.map(p => p._id), [String(withoutPhoto._id)]);
+        assert.equal((await get({ prescriptionReview: "invalid" })).status, 400);
+    });
+
+    it("ranks admin search before pagination and returns only the fields needed by the product list", async () => {
+        const category = await db.getLocalCategoryModel().create({ name: "Ranked admin search fixtures" });
+        const Product = db.getLocalProductModel();
+        const common = { category: category._id, price: 150, stock: 3, lowStock: 1,
+            description: "<p>Details for the editor</p>", researchSources: ["admin fixture"] };
+        const [exact, full, typo, partial, otherSize] = await Product.create([
+            { ...common, name: "Crispol 70g Crunchy" },
+            { ...common, name: "Crunchy Crispol 70 g Variety", image: "  ",
+                images: [{ filePath: "/test.webp", url: "https://example.test/test.webp", fileId: "admin-photo" }],
+                variants: [{ name: "One", sku: "ADM-PACK-0070", price: 180 }, { name: "Two", sku: "ADM-PACK-OTHER", price: 230 },
+                    { name: "Archived variant", sku: "ADM-PACK-OLD", price: 10, active: false }] },
+            { ...common, name: "Cripsol 70g Crunchy Variety" },
+            { ...common, name: "Crispol 70g Flamin" },
+            { ...common, name: "Crispol 100g Crunchy" },
+        ]);
+        const get = (search, params = {}) => request("/products/admin?" + new URLSearchParams({
+            category: String(category._id), summary: "true", search, ...params,
+        }), { cookie: adminAuth.cookie });
+        const ranking = await get("Crispol 70g Crunchy", { limit: "1", page: "2", stock: "in_stock" });
+        assert.equal(ranking.status, 200, JSON.stringify(ranking.body));
+        assert.equal(ranking.body.totalProducts, 4);
+        assert.equal(ranking.body.products[0]._id, String(full._id));
+        assert.deepEqual((await get("Crispol 70g Crunchy")).body.products.map(p => p._id), [exact, full, typo, partial].map(p => String(p._id)));
+        assert.deepEqual((await get("Crispol 100g Crunchy")).body.products.map(p => p._id), [String(otherSize._id)]);
+        assert.ok((await get("Crispoz 70g")).body.products.some(p => p._id === String(exact._id)));
+
+        const bySku = await get("ADM-PACK-0070", { image: "with_image" });
+        const card = bySku.body.products[0];
+        assert.equal(card._id, String(full._id));
+        assert.equal(card.sku, "ADM-PACK-0070");
+        assert.equal(card.image, "https://example.test/test.webp");
+        assert.deepEqual(card.priceRange, { min: 180, max: 230 });
+        assert.deepEqual(Object.keys(card).sort(), ["_id", "name", "sku", "category", "priceRange", "stock", "lowStock", "image"].sort());
+        assert.equal((await get("ADM-PACK-OLD")).body.products[0].sku, "ADM-PACK-OLD");
+        const [wholeDose] = await Product.create([
+            { ...common, name: "Search fixture 5mg" },
+            { ...common, name: "Search fixture 2.5mg" },
+        ]);
+        assert.deepEqual((await get("Search fixture 5mg")).body.products.map(p => p._id), [String(wholeDose._id)]);
+        assert.equal((await get("Crispol", { summary: "invalid" })).status, 400);
+        assert.equal((await get("Crispol\u0000 70g")).status, 400);
+    });
+
+    it("matches digit-led brands across compact, spaced and hyphenated spellings", async () => {
+        const category = await db.getLocalCategoryModel().create({ name: "Digit-led search brand fixtures" });
+        const Product = db.getLocalProductModel();
+        const fields = { category: category._id, price: 100, stock: 5, lowStock: 1 };
+        const [exact, spaced, hyphen, zero, sameSize] = await Product.create([
+            { ...fields, name: "7UP" },
+            { ...fields, name: "7 UP 345 ml" },
+            { ...fields, name: "7-UP 500 ml" },
+            { ...fields, name: "7UP Zero 345 ml" },
+            { ...fields, name: "Lemon Soda 345 ml", brand: "7UP" },
+            { ...fields, name: "17UP 345 ml" },
+        ]);
+        const search = (route, term) => request("/products/" + route + "?" + new URLSearchParams({
+            search: term, category: String(category._id),
+        }), { cookie: route === "admin" ? adminAuth.cookie : undefined });
+        for (const route of ["admin", "storefront"]) {
+            for (const term of ["7 up", "7up", "7-up"]) {
+                const results = await search(route, term);
+                assert.equal(results.status, 200, JSON.stringify(results.body));
+                assert.equal(results.body.products[0]?._id, String(exact._id));
+                assert.deepEqual(new Set(results.body.products.map(p => p._id)),
+                    new Set([exact, spaced, hyphen, zero, sameSize].map(p => String(p._id))));
+            }
+            const bySize = await search(route, "7 up 345ml");
+            assert.deepEqual(new Set(bySize.body.products.map(p => p._id)), new Set([spaced, zero, sameSize].map(p => String(p._id))));
+            assert.deepEqual((await search(route, "7up 500 ml")).body.products.map(p => p._id), [String(hyphen._id)]);
+        }
+    });
+
+    it("ranks storefront words, spelling edits and partials before pagination with compact cards", async () => {
+        const Category = db.getLocalCategoryModel();
+        const category = await Category.create({ name: "Search package fixtures" });
+        const Product = db.getLocalProductModel();
+        const fields = { category: category._id, price: 150, stock: 4, lowStock: 1,
+            description: "<p>Long product details for the detail page.</p>", researchSources: ["internal fixture"],
+            images: [{ url: "https://example.test/pack.webp", fileId: "pack", filePath: "/pack.webp" }] };
+        const [exact, full, typo, partial, otherSize, archived] = await Product.create([
+            { ...fields, name: "Cheetos 70g Crunchy" },
+            { ...fields, name: "Crunchy Cheetos 70 g Extra", variants: [{ name: "One", sku: "Z-FIX-702", price: 150, stock: 4 }, { name: "Two", price: 300, stock: 0 }] },
+            { ...fields, name: "Cheetoz 70g Crunchy Fresh" },
+            { ...fields, name: "Cheetos 70 g Flamin" },
+            { ...fields, name: "Cheetos 100g Crunchy" },
+            { ...fields, name: "Cheetos 70g Crunchy Archive", isArchived: true },
+        ]);
+        await Product.collection.updateOne({ _id: exact._id }, { $set: { requiresPrescription: true } });
+        const query = (search, params = {}) => request("/products/storefront?" + new URLSearchParams({ search, ...params }));
+        const result = await query("Cheetos 70g Crunchy", { limit: "1", page: "2", facets: "true" });
+        assert.equal(result.status, 200, JSON.stringify(result.body));
+        assert.equal(result.body.totalProducts, 4);
+        assert.equal(result.body.products[0]._id, String(full._id));
+        assert.equal(result.body.facets.categories.find(item => item.value === String(category._id)).count, 4);
+        assert.equal(result.body.products[0].effectiveMaxPrice, 300);
+        assert.equal(result.body.products[0].hasOptions, true);
+        assert.equal(result.body.products[0].inStock, true);
+        assert.equal(result.body.products[0].stock, undefined);
+        assert.equal((await query("Cheetos 70g Crunchy", { page: "1" })).body.products[0].requiresPrescription, true);
+        assert.deepEqual((await query("Cheetos 70g Crunchy")).body.products.map(item => item._id), [exact, full, typo, partial].map(p => String(p._id)));
+        assert.ok((await query("Cheetoz")).body.products.some(p => p._id === String(exact._id)));
+        assert.ok((await query("Cheeots")).body.products.some(p => p._id === String(exact._id)));
+        assert.deepEqual((await query("Z-FIX-702")).body.products.map(p => p._id), [String(full._id)]);
+        assert.equal((await query("Cheetos 10g")).body.totalProducts, 0);
+        assert.equal((await query("Cheetos 70g", { category: String(category._id), availability: "out_of_stock" })).body.totalProducts, 0);
+        assert.equal((await query("Cheetos", { limit: "49" })).status, 400);
+        assert.equal((await query("Cheetos\u0000 70g")).status, 400);
+        const hints = await query("Cheetos 70g Crunchy", { suggestions: "true", limit: "1", page: "2" });
+        assert.equal(hints.status, 200, JSON.stringify(hints.body));
+        assert.equal(hints.body.totalProducts, 4);
+        assert.deepEqual(hints.body.products.map(p => p._id), [String(full._id)]);
+        assert.deepEqual(Object.keys(hints.body.products[0]).sort(),
+            ["_id", "name", "regularPrice", "effectivePrice", "effectiveMaxPrice", "inStock", "image", "slug"].sort());
+        assert.equal(hints.body.products[0].effectiveMaxPrice, 300);
+        assert.ok([otherSize, archived].every(p => !result.body.products.some(item => item._id === String(p._id))));
+        const card = (await query("Cheetos 70g Crunchy", { limit: "1" })).body.products[0];
+        assert.equal(card.image, "https://example.test/pack.webp");
+        assert.equal(card.stock, 4);
+        assert.deepEqual(Object.keys(card).sort(), ["_id", "name", "price", "regularPrice", "effectivePrice", "effectiveMaxPrice",
+            "averageRating", "reviewCount", "category", "requiresPrescription", "inStock", "hasOptions", "stock", "image", "slug"].sort());
+    });
+
+    it("exports active medicine names and searches them with exact matches first", async () => {
+        const Category = db.getLocalCategoryModel();
+        const Product = db.getLocalProductModel();
+        const lookup = (q, suffix = "") => request("/medicine-directory?q=" + encodeURIComponent(q) + suffix);
+        const exportPath = "/medicine-directory/export";
+        assert.equal((await lookup("directory fixture")).status, 503);
+        assert.equal((await request(exportPath)).status, 503);
+        assert.equal((await request(exportPath + "?category=food")).status, 400);
+        assert.deepEqual((await lookup("z")).body, { medicines: [] });
+
+        const root = await Category.create({ name: "Medicine" });
+        const child = await Category.create({ name: "Directory test subcategory", parentId: root._id });
+        const grandchild = await Category.create({ name: "Directory test leaf", parentId: child._id });
+        const hidden = await Category.create({ name: "Directory hidden branch", parentId: root._id, isActive: false });
+        const hiddenChild = await Category.create({ name: "Directory hidden descendant", parentId: hidden._id });
+        const unrelated = await Category.create({ name: "Directory personal care" });
+        const add = (name, category, extra = {}) => Product.create({
+            name, category: category._id, price: 100, stock: 0, lowStock: 2, ...extra,
+        });
+        const [contains, prefix, exact] = await Promise.all([
+            add("Generic Directory Fixture 5 mg", grandchild),
+            add("Directory Fixture 5mg capsules", child),
+            add("Directory Fixture 5 mg", root),
+            add("Directory Fixture 5 mg (hidden)", hiddenChild),
+            add("Directory Fixture 5 mg (outside medicine)", unrelated),
+            add("Directory Fixture 5 mg (archived)", child, { isArchived: true }),
+            add("Directory Fixture 25 mg", child),
+            add("Directory Fixture 0.5 mg", child),
+        ]);
+        const expected = [exact, prefix, contains].map(item => item.name);
+        const all = await request(exportPath);
+        assert.equal(all.status, 200);
+        assert.deepEqual(all.body, { medicines: [
+            "Directory Fixture 0.5 mg",
+            "Directory Fixture 25 mg",
+            "Directory Fixture 5 mg",
+            "Directory Fixture 5mg capsules",
+            "Generic Directory Fixture 5 mg",
+        ] });
+        const result = await lookup("directory fixture 5mg");
+        assert.equal(result.status, 200);
+        assert.deepEqual(result.body, { medicines: expected });
+        assert.deepEqual((await lookup("5 mg")).body.medicines.sort(), [...expected].sort());
+        assert.deepEqual((await lookup("directory fixture 5mg", "&limit=2")).body.medicines, expected.slice(0, 2));
+        assert.deepEqual((await lookup("fixture [")).body, { medicines: [] });
+        assert.equal((await lookup("directory fixture", "&category=directory-personal-care")).status, 400);
+        assert.equal((await lookup("directory fixture", "&limit=16")).status, 400);
+        assert.equal((await lookup("directory fixture", "&q=duplicate")).status, 400);
+        assert.equal((await lookup("a".repeat(81))).status, 400);
+    });
+
+    it("serves category slugs with stable IDs, browsable descendants and indexable catalog pages", async () => {
+        const Category = db.getLocalCategoryModel();
+        const Product = db.getLocalProductModel();
+        const root = await Category.create({ name: "Test Café & Snacks" });
+        const child = await Category.create({ name: "Test Cold Drinks", parentId: root._id });
+        const empty = await Category.create({ name: "Test Empty Branch", parentId: root._id });
+        const inactive = await Category.create({ name: "Test Hidden Branch", parentId: root._id, isActive: false });
+        assert.equal(root.slug, "test-cafe-snacks");
+        assert.equal(child.slug, "test-cold-drinks");
+        const item = await Product.create({ name: "Test Category SEO Item", category: child._id, price: 40, stock: 5, lowStock: 1 });
+        await Product.create({ name: "Test Category Archived Item", category: child._id, price: 40, stock: 1, lowStock: 1, isArchived: true });
+        const bySlug = await request("/categories/page/" + child.slug);
+        assert.equal(bySlug.status, 200);
+        assert.deepEqual(bySlug.body.ancestors.map(node => node.slug), [root.slug]);
+        assert.equal(bySlug.body.listing, undefined);
+        const byId = await request("/categories/page/" + root._id + "?view=seo");
+        assert.equal(byId.status, 200);
+        assert.equal(byId.body.category.slug, root.slug);
+        const menu = await db.getLocalMenuModel().create({
+            title: "Test category link",
+            type: "CATEGORY",
+            link: "/products?category=" + child._id,
+        });
+        assert.equal((await request("/menus")).body.menus.find(entry => entry._id === String(menu._id)).link,
+            "/categories/" + child.slug);
+        assert.deepEqual(byId.body.children.map(node => node.slug).sort(), [child.slug, empty.slug].sort());
+        assert.deepEqual(byId.body.listing.products.map(row => row.slug), [item.slug]);
+        const seo = await request("/categories/seo-links");
+        const publicEntries = seo.body.categories.filter(row => [root.slug, child.slug, empty.slug, inactive.slug].includes(row.slug));
+        assert.deepEqual(publicEntries.map(({ slug, count }) => ({ slug, count })).sort((a,b) => a.slug.localeCompare(b.slug)),
+            [root.slug, child.slug].sort().map(slug => ({ slug, count: 1 })));
+        assert.equal((await request("/categories/page/" + inactive.slug)).status, 404);
+        await Category.updateOne({ _id: root._id }, { $set: { name: "Revised Test Cafe", slug: "new-test-slug" } });
+        assert.equal((await Category.findById(root._id)).slug, "test-cafe-snacks");
+        await Category.updateOne({ _id: root._id }, { $set: { isActive: false } });
+        assert.equal((await request("/categories/page/" + child.slug)).status, 404);
+        await menu.deleteOne();
+    });
+
+    it("resolves stable product slugs with legacy IDs and publishes compact SEO links", async () => {
+        const Product = db.getLocalProductModel();
+        const Category = db.getLocalCategoryModel();
+        const category = await Category.create({ name: "URL checks " + randomUUID() });
+        const name = "Vincé SPF 60+";
+        const first = await Product.create({ name, category: category._id, price: 100, stock: 5, lowStock: 1 });
+        const collision = await Product.create({ name, category: category._id, price: 120, stock: 3, lowStock: 1 });
+        assert.equal(first.slug, "vince-spf-60-plus");
+        assert.equal(collision.slug, first.slug + "-" + collision._id);
+
+        const bySlug = await request("/products/get/" + first.slug + "?view=detail");
+        const byId = await request("/products/get/" + first._id + "?view=detail");
+        assert.equal(bySlug.status, 200);
+        assert.deepEqual(bySlug.body.product, byId.body.product);
+        const seo = await request("/products/seo-links?limit=2");
+        assert.equal(seo.status, 200);
+        assert.deepEqual(Object.keys(seo.body.products[0]).sort(), ["_id", "name", "slug", "updatedAt"]);
+        assert.equal((await request("/products/seo-links?limit=501")).status, 400);
+        first.slug = "different-link";
+        first.name = "Updated product title";
+        await first.save();
+        assert.equal((await Product.findById(first._id)).slug, "vince-spf-60-plus");
+        await Product.updateOne({ _id: first._id }, { $set: { isArchived: true } });
+        assert.equal((await request("/products/get/" + first.slug + "?view=detail")).status, 404);
+        assert.equal((await request("/products/get/" + first._id + "?view=detail")).status, 404);
+    });
+
+    it("keeps retired medicine URLs bound to their product after shortening the slug", async () => {
+        const { planMedicineSlugCleanup } = await import("../services/medicineSlugCleanup.js");
+        const Product = db.getLocalProductModel();
+        const item = await product();
+        const slug = item.slug;
+        const previous = slug + "-med-xls-f0123456789abcde";
+        const candidate = { _id: item._id, slug: previous, packSize: "10 tablets" };
+        assert.deepEqual(planMedicineSlugCleanup([candidate]), [{ _id: item._id, slug, previous }]);
+        assert.equal(planMedicineSlugCleanup([{ slug }, candidate])[0].slug, slug + "-10-tablets");
+        await Product.collection.updateOne({ _id: item._id }, { $set: { legacySlugs: [previous] } });
+        const alias = await request("/products/get/" + previous + "?view=detail");
+        const canonical = await request("/products/get/" + slug + "?view=detail");
+        assert.equal(alias.status, 200);
+        assert.equal(alias.body.redirectedFrom, previous);
+        assert.deepEqual(alias.body.product, canonical.body.product);
+        assert.ok(!Object.hasOwn((await request("/products/get/" + previous)).body.product, "legacySlugs"));
+        const next = await Product.create({
+            name: "Reserved slug fixture", slug: previous, category: item.category, price: 1, stock: 0, lowStock: 0,
+        });
+        assert.notEqual(next.slug, previous);
+        await Product.updateOne({ _id: item._id }, { $set: { isArchived: true } });
+        assert.equal((await request("/products/get/" + previous + "?view=detail")).status, 404);
+    });
+
+    it("resolves former cosmetics and medical-device slugs to their clean product URL", async () => {
+        const { planImportedProductSlugCleanup } = await import("../services/importedProductSlugCleanup.js");
+        const Product = db.getLocalProductModel();
+        for (const type of ["cos", "meddev"]) {
+            const sample = await product();
+            const previous = sample.slug + "-" + type + "-xls-f0123456789abcde";
+            const [change] = planImportedProductSlugCleanup([{ _id: sample._id, slug: previous }]);
+            assert.deepEqual(change, { _id: sample._id, previous, slug: sample.slug });
+            await Product.collection.updateOne({ _id: sample._id }, { $addToSet: { legacySlugs: previous } });
+            const alias = await request("/products/get/" + previous + "?view=detail");
+            assert.equal(alias.status, 200);
+            assert.equal(alias.body.redirectedFrom, previous);
+            assert.equal(alias.body.product._id, String(sample._id));
+            assert.equal(alias.body.product.slug, sample.slug);
+            assert.ok(!Object.hasOwn(alias.body.product, "legacySlugs"));
+            const newSlug = "fixture-" + type + "-item-" + type + "-xls-0123456789abcdef";
+            const created = await Product.create({ name: "Slug fixture " + type, slug: newSlug, category: sample.category, price: 1, stock: 0, lowStock: 0 });
+            assert.equal(created.slug, "fixture-" + type + "-item");
+        }
+    });
+
+    it("filters and sorts the full collection before paginating without treating unknown prescription status as OTC", async () => {
+        const Category = db.getLocalCategoryModel();
+        const Product = db.getLocalProductModel();
+        const Collection = db.getLocalProductCollectionModel();
+        const Promotion = db.getLocalPromotionModel();
+        const [care, outside] = await Promise.all([
+            Category.create({ name: "Collection test everyday care" }),
+            Category.create({ name: "Collection test excluded category" }),
+        ]);
+        const specialty = await Category.create({ name: "Collection test specialty care", parentId: care._id });
+        const fixture = (name, category, price = 100) => ({ name, category: category._id, price, stock: 3, lowStock: 1 });
+        const [first, knownNo, ...regular] = await Product.create([
+            fixture("Zodiac collection tester", care, 200),
+            fixture("Bright collection tester", care),
+            ...Array.from({ length: 10 }, (_, index) => fixture(`Routine collection fixture ${index + 1}`, care)),
+        ]);
+        const [late, archived] = await Product.create([
+            fixture("amber alpine balm", specialty, 250),
+            fixture("amber alpine balm archived", outside),
+            fixture("amber alpine balm outside collection", outside),
+        ]);
+        await Product.collection.bulkWrite([
+            { updateOne: { filter: { _id: late._id }, update: { $set: { requiresPrescription: true } } } },
+            { updateOne: { filter: { _id: knownNo._id }, update: { $set: { requiresPrescription: false } } } },
+            { updateOne: { filter: { _id: archived._id }, update: { $set: { isArchived: true } } } },
+        ]);
+        const promo = await Promotion.create({ title: "Collection layout test discount", type: "OFFER", discountType: "PERCENTAGE",
+            discountValue: 80, startTime: new Date(Date.now() - 60_000), endTime: new Date(Date.now() + 60_000),
+            status: "ACTIVE", products: [late._id] });
+        const slug = "collection-filters-test";
+        const selected = [first, knownNo, ...regular, late, archived].map(item => item._id);
+        const collection = await Collection.create({ title: "Collection filters test", slug, visibility: "discoverable", productIds: selected });
+        const get = (params = "") => request("/collections/" + slug + params);
+        const ids = result => result.body.products.map(item => item._id);
+        try {
+            const unfiltered = await get();
+            assert.equal(unfiltered.status, 200);
+            assert.equal(unfiltered.body.totalProducts, 13);
+            assert.equal(unfiltered.body.totalPages, 2);
+            assert.deepEqual(ids(unfiltered), selected.slice(0, 12).map(String));
+            assert.deepEqual(ids(await get("?page=2")), [String(late._id)]);
+            const matched = await get("?search=amber%20alpine%20balm&rx=required&category=" + specialty._id);
+            assert.equal(matched.body.totalProducts, 1);
+            assert.deepEqual(ids(matched), [String(late._id)]);
+            assert.deepEqual(matched.body.categories.map(option => option.value), [String(care._id), String(specialty._id)]);
+            assert.deepEqual(ids(await get("?rx=not_required")), [String(knownNo._id)]);
+            assert.equal((await get("?category=" + care._id)).body.totalProducts, 12);
+            assert.equal(ids(await get("?sort=name_asc"))[0], String(late._id));
+            const lowest = await get("?sort=price_asc");
+            assert.equal(ids(lowest)[0], String(late._id));
+            assert.equal(lowest.body.products[0].effectivePrice, 50);
+            assert.equal(ids(await get("?sort=price_desc"))[0], String(first._id));
+            assert.equal((await get("?category=" + outside._id)).body.totalProducts, 0);
+            assert.equal((await get("?rx=invalid")).status, 400);
+            assert.equal((await get("?sort=price_asc&sort=price_desc")).status, 400);
+            assert.equal((await get("?category=invalid")).status, 400);
+            assert.deepEqual(Object.keys((await get("?view=summary")).body).sort(), ["collection", "success"]);
+        } finally {
+            await Collection.deleteOne({ _id: collection._id });
+            await Promotion.deleteOne({ _id: promo._id });
+        }
+    });
+
     it("searches literal names and brands safely and validates malformed catalog filters", async () => {
         const p = await product(); p.name = `Literal (test)+ ${randomUUID()}`; p.brand = `Brand ${randomUUID()}`; await p.save();
         for (const search of [p.name, p.brand]) { const q = new URLSearchParams({ search }); assert.equal((await request(`/products/all?${q}`)).body.products[0]._id, String(p._id)); }

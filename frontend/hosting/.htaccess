@@ -1,0 +1,39 @@
+<IfModule mod_rewrite.c>
+RewriteEngine On
+RewriteRule ^spms-private(?:/|$) - [F,L,NC]
+RewriteRule ^(?:hr|hr-legacy-20261012|spms|assets|\.well-known)(?:/|$) - [L,NC]
+
+RewriteRule ^our-team/?$ https://zadapharmacy.com/our-staff [R=301,L,NE,NC]
+
+RewriteCond %{HTTP_HOST} ^www\.zadapharmacy\.com$ [NC]
+RewriteRule ^$ https://zadapharmacy.com/ [R=301,L,NE]
+
+RewriteCond %{HTTP_HOST} !^www\.zadapharmacy\.com$ [NC]
+RewriteCond %{REQUEST_METHOD} ^(?:GET|HEAD)$
+RewriteRule ^$ seo.php?page=home [L,QSA]
+
+RewriteCond %{REQUEST_FILENAME} -f [OR]
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteRule ^ - [L]
+
+RewriteCond %{HTTP_HOST} ^www\.zadapharmacy\.com$ [NC]
+RewriteRule ^ https://zadapharmacy.com%{REQUEST_URI} [R=301,L,NE]
+
+RewriteCond %{REQUEST_METHOD} ^(?:GET|HEAD)$
+RewriteRule ^sitemap\.xml$ seo.php?page=sitemap [L,QSA]
+# Derive product metadata from the path, independent of the browser query.
+RewriteRule ^product/([A-Za-z0-9][A-Za-z0-9-]{0,119})/?$ seo.php?page=product&ref=$1 [L]
+# Keep the browser's catalog query, but do not append it to the PHP rewrite.
+RewriteRule ^products/?$ seo.php?page=products [L]
+RewriteRule ^collections/([a-z0-9]+(?:-[a-z0-9]+)*)/?$ seo.php?page=collection&slug=$1 [L]
+RewriteRule ^categories/([A-Za-z0-9][A-Za-z0-9-]{0,119})/?$ seo.php?page=category&ref=$1 [L,NC]
+RewriteRule ^categories/?$ seo.php?page=categories [L,NC]
+RewriteRule ^(about-us|contact-us)/?$ seo.php?page=$1 [L,QSA]
+RewriteRule ^our-staff/?$ seo.php?page=our-staff [L,NC]
+RewriteRule ^promotions/?$ seo.php?page=promotions [L,NC]
+# Serve utility routes with an explicit indexing directive.
+RewriteRule ^(?:upload-prescription|cart|checkout|wishlist|profile|orders(?:/success)?|messages)/?$ seo.php?page=utility [L,NC]
+RewriteRule ^order-details/[0-9a-f]{24}/?$ seo.php?page=utility [L,NC]
+RewriteRule ^admin-dashboard(?:/.*)?$ index.html [L,NC]
+RewriteRule ^ - [R=404,L]
+</IfModule>

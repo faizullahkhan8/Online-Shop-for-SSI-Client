@@ -1,3 +1,4 @@
+import { readView } from "../utils/readRepresentation.js";
 import expressAsyncHandler from "express-async-handler";
 import { getLocalPromotionModel } from "../config/localDb.js";
 import { ErrorResponse } from "../utils/ErrorResponse.js";
@@ -76,7 +77,7 @@ export const getActiveDeals = expressAsyncHandler(async (req, res, next) => {
         status: "ACTIVE",
     })
         .sort({ order: 1 })
-        .populate("products");
+        .populate("products", readView(req.query, ["summary"]) ? "name slug price minPrice maxPrice image stock hasVariants variants.price variants.active" : undefined);
 
     res.status(200).json({
         success: true,
@@ -105,6 +106,13 @@ export const getAllPromotions = expressAsyncHandler(
             { $set: { status: "ACTIVE" } }
         );
 
+        if (readView(req.query, ["summary"])) {
+            const promotions = await PromotionModel.find().select("title type discountType discountValue startTime endTime status order products")
+                .sort({ order: 1, createdAt: -1 }).lean();
+            return res.json({ success: true, promotions: promotions.map(({ products, ...promotion }) => ({
+                ...promotion, productCount: products?.length || 0,
+            })) });
+        }
         const promotions = await PromotionModel.find()
             .sort({ order: 1 })
             .populate("products");

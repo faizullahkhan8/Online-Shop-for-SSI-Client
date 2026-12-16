@@ -8,6 +8,8 @@ import {
 import {
     createCategory,
     getAllCategories,
+    getCategoryPage,
+    getCategorySeoLinks,
     deleteCategory,
     updateCategory,
 } from "../controllers/category.controller.js";
@@ -15,19 +17,21 @@ import {
 const router = Router();
 
 router.post(
-    "/create", 
-    isAuth, 
-    authorize(["admin"]), 
+    "/create",
+    isAuth,
+    authorize(["admin"]),
     upload.single("image"),
     imagekitUpload,
     createCategory
 );
 router.get("/all", getAllCategories);
+router.get("/seo-links", getCategorySeoLinks);
+router.get("/page/:reference", getCategoryPage);
 router.delete("/delete/:id", isAuth, authorize(["admin"]), deleteCategory);
 router.patch(
-    "/update/:id", 
-    isAuth, 
-    authorize(["admin"]), 
+    "/update/:id",
+    isAuth,
+    authorize(["admin"]),
     upload.single("image"),
     imagekitUpload,
     updateCategory

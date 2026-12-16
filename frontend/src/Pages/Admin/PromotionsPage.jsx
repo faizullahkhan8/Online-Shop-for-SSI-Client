@@ -205,7 +205,7 @@ const PromotionManager = () => {
                                                 : `PKR ${promo.discountValue} OFF`}
                                         </span>
                                         <span>
-                                            {promo.products.length} Products
+                                            {promo.productCount ?? promo.products?.length ?? 0} Products
                                         </span>
                                     </div>
                                 </div>

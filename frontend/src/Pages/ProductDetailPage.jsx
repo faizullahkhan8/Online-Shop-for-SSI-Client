@@ -10,8 +10,6 @@ import {
     Loader2,
     Minus,
     Plus,
-    ChevronLeft,
-    ChevronRight,
     Star,
     ShieldCheck,
     Truck,
@@ -19,27 +17,37 @@ import {
     MessageSquare,
     Package,
 } from "lucide-react";
-import { useParams, Link, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useParams, Link } from "react-router-dom";
+import { categoryPath } from "../utils/categoryPath";
+import { isProductId, productPath } from "../utils/productPath";
 import Breadcrumb from "../Components/Breadcrumb";
 import {
     useGetProductById,
-    useGetAllProducts
+    useProductRecommendations
 } from "../api/hooks/product.api";
-import { getImageUrl, handleImageError } from "../utils/imageHelper";
+import { getSizedImage, handleImageError } from "../utils/imageHelper";
 import { useGetProductReviews, useAddReview } from "../api/hooks/review.api";
-import { useDispatch, useSelector } from "react-redux";
+import { useDispatch, useSelector, useStore } from "react-redux";
 import { addToCart } from "../store/slices/cartSlice";
-import { toggleWishlist } from "../store/slices/wishlistSlice";
 import { useGetWishlist, useAddToWishlist, useRemoveFromWishlist } from "../api/hooks/user.api";
 import StarRating from "../Components/UI/StarRating";
 import ProductCard from "../Components/ProductCard";
 import { toast } from "react-toastify";
 
 const ProductDetailPage = () => {
-    const { id } = useParams();
+    const { id: reference } = useParams();
     const navigate = useNavigate();
-    const { data: productData, loading: productLoading, error: productError } = useGetProductById(id);
+    const location = useLocation();
+    const { data: productData, loading: productLoading, error: productError } = useGetProductById(reference);
     const product = productData?.product || null;
+    const id = product?._id || (isProductId(reference) ? reference : null);
+    const canonicalPath = product ? productPath(product) : null;
+
+    useEffect(() => {
+        if (canonicalPath && location.pathname !== canonicalPath) {
+            navigate(canonicalPath + location.search + location.hash, { replace: true, state: { preserveScroll: true } });
+        }
+    }, [canonicalPath, location.pathname, location.search, location.hash, navigate]);
 
     const [quantity, setQuantity] = useState(1);
     const [selectedVariantIndex, setSelectedVariantIndex] = useState(0);
@@ -48,15 +56,16 @@ const ProductDetailPage = () => {
     const [showReviewForm, setShowReviewForm] = useState(false);
     const [newRating, setNewRating] = useState(5);
     const [newComment, setNewComment] = useState("");
-    const [fbtIndex, setFbtIndex] = useState(0);
     const [activeImageIndex, setActiveImageIndex] = useState(0);
 
-    const { data: allProductsData } = useGetAllProducts({ limit: 12 });
-    const allProducts = allProductsData?.products || [];
+    const { data: recommendations } = useProductRecommendations(id);
+    const boughtTogether = recommendations?.boughtTogether ?? [];
+    const relatedProducts = recommendations?.related ?? [];
     const { reviews, loading: reviewsLoading } = useGetProductReviews(id);
     const { addReview, loading: submittingReview } = useAddReview();
 
     const dispatch = useDispatch();
+    const store = useStore();
     const { user } = useSelector((state) => state.auth);
     const { addToWishlist } = useAddToWishlist();
     const { removeFromWishlist } = useRemoveFromWishlist();
@@ -73,9 +82,6 @@ const ProductDetailPage = () => {
     };
 
     const isInWishlist = !!wishlistItems.find((item) => matchId(item, product));
-
-    const fbtItems = useMemo(() => allProducts.filter(p => (p._id || p.id) !== id), [allProducts, id]);
-    const relatedProducts = useMemo(() => allProducts.filter(p => (p._id || p.id) !== id).slice(0, 6), [allProducts, id]);
 
     const combinedReviews = useMemo(() => {
         return reviews && reviews.length > 0 ? reviews : [];
@@ -118,13 +124,12 @@ const ProductDetailPage = () => {
         if (promotion?.discountType === "FIXED_AMOUNT") return Math.max(0, price - promotion.discountValue);
         return price;
     };
-    const handleAddToCart = (itemToAdd = product, qty = quantity) => {
-        if (itemToAdd !== product && (itemToAdd?.variants || []).some(variant => variant.active !== false)) { navigate(`/product/${itemToAdd._id || itemToAdd.id}`); return; }
-        if (!itemToAdd || (itemToAdd === product && isOutOfStock)) return;
-        const variant = itemToAdd === product ? selectedVariant : null;
+    const handleAddToCart = () => {
+        if (!product || isOutOfStock) return;
+        const variant = selectedVariant;
         dispatch(addToCart({
-            ...itemToAdd,
-            quantity: qty,
+            ...product,
+            quantity,
             ...(variant ? {
                 selectedVariant: variant,
                 variantId: variant._id,
@@ -136,7 +141,7 @@ const ProductDetailPage = () => {
                 image: galleryImages[0]?.filePath || galleryImages[0]?.url || product?.image,
             } : {}),
         }));
-        toast.success(`Added ${itemToAdd.name} to cart!`);
+        toast.success(`Added ${product.name} to cart!`);
     };
 
     const handleWishlist = async (targetProduct = product) => {
@@ -196,7 +201,7 @@ const ProductDetailPage = () => {
         { label: "Products", path: "/products" },
         {
             label: product?.category?.name || "Products",
-            path: `/products?category=${product?.category?._id || ""}`,
+            path: categoryPath(product?.category),
         },
         { label: product?.name || "Product" },
     ];
@@ -218,11 +223,24 @@ const ProductDetailPage = () => {
         }
     }, [tabList, activeTab]);
 
-    // Carousel navigation for More from our catalog
-    const maxFbtIndex = Math.max(0, fbtItems.length - 2);
-    const prevFbt = () => setFbtIndex((prev) => Math.max(0, prev - 1));
-    const nextFbt = () => setFbtIndex((prev) => Math.min(maxFbtIndex, prev + 1));
-    const visibleFbt = fbtItems.slice(fbtIndex, fbtIndex + 2);
+    const showBundle = boughtTogether.length > 0 && !isOutOfStock && !activeVariants.length;
+    const bundle = showBundle ? [product, ...boughtTogether] : [];
+    const bundleTotal = bundle.reduce((total, item) => total + Number(item.effectivePrice ?? item.price), 0);
+
+    const addBundle = () => {
+        if (!showBundle) return;
+        const items = store.getState().cart.items;
+        const soldOut = bundle.find(item => {
+            const current = items.find(line => (line.cartKey || line._id) === item._id);
+            return (current?.quantity ?? 0) >= Number(item.stock);
+        });
+        if (soldOut) {
+            toast.info(`Your cart already has the available quantity of ${soldOut.name}.`);
+            return;
+        }
+        bundle.forEach(item => dispatch(addToCart({ ...item, quantity: 1 })));
+        toast.success("Bundle added to cart.");
+    };
 
     if (productLoading || (!product && !productError)) return <PageLoading variant="product" />;
 
@@ -240,7 +258,7 @@ const ProductDetailPage = () => {
                 {/* Top Section: Main Product + Buy Info + Frequently Bought Together */}
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
                     {/* Left Column: Product Image Showcase */}
-                    <div className="lg:col-span-4 h-full bg-white rounded-2xl border border-gray-200/90 p-6 sm:p-8 shadow-xs relative flex flex-col items-center min-h-[420px] group">
+                    <div className="lg:col-span-6 h-full bg-white rounded-2xl border border-gray-200/90 p-6 sm:p-8 shadow-xs relative flex flex-col items-center min-h-[420px] group">
                         {/* Wishlist Button */}
                         <button
                             onClick={() => handleWishlist(product)}
@@ -313,7 +331,7 @@ const ProductDetailPage = () => {
                     </div>
 
                     {/* Middle Column: Product Details & Purchase Actions */}
-                    <div className="lg:col-span-4 h-full min-h-[420px] bg-white rounded-2xl border border-gray-200/90 p-6 sm:p-7 shadow-xs flex flex-col justify-between">
+                    <div className="lg:col-span-6 h-full min-h-[420px] bg-white rounded-2xl border border-gray-200/90 p-6 sm:p-7 shadow-xs flex flex-col justify-between">
                         <div>
                             {/* Badges */}
                             {product?.badges && product.badges.length > 0 && (
@@ -464,7 +482,7 @@ const ProductDetailPage = () => {
 
                                 {/* Add to Cart Button */}
                                 <button
-                                    onClick={() => handleAddToCart(product, quantity)}
+                                    onClick={handleAddToCart}
                                     disabled={isOutOfStock}
                                     className={`flex-1 h-11 px-5 rounded-xl font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-sm transition-all ${
                                         isOutOfStock
@@ -489,121 +507,50 @@ const ProductDetailPage = () => {
                         </div>
                     </div>
 
-                    {/* Right Column: Frequently Bought Together */}
-                    <div className="lg:col-span-4 h-full min-h-[420px] bg-[#F4F8EE] rounded-2xl border border-[#E0EED2] p-5 sm:p-6 shadow-xs flex flex-col justify-between">
-                        <div>
-                            <div className="flex items-center justify-between mb-4">
-                                <h3 className="text-sm sm:text-base font-bold text-gray-900">
-                                    More from our catalog
-                                </h3>
-                                {/* Navigation arrows */}
-                                <div className="flex items-center gap-1.5">
-                                    <button
-                                        onClick={prevFbt}
-                                        disabled={fbtIndex === 0}
-                                        aria-label="Previous items"
-                                        className="w-7 h-7 rounded-full bg-white border border-gray-200 flex items-center justify-center text-gray-600 hover:text-[#74AA34] disabled:opacity-40 disabled:cursor-not-allowed shadow-2xs transition-all"
-                                    >
-                                        <ChevronLeft size={15} />
-                                    </button>
-                                    <button
-                                        onClick={nextFbt}
-                                        disabled={fbtIndex >= maxFbtIndex}
-                                        aria-label="Next items"
-                                        className="w-7 h-7 rounded-full bg-[#74AA34] flex items-center justify-center text-white hover:bg-[#629329] disabled:opacity-40 disabled:cursor-not-allowed shadow-2xs transition-all"
-                                    >
-                                        <ChevronRight size={15} />
-                                    </button>
-                                </div>
-                            </div>
-
-                            {/* Mini Product Cards Grid */}
-                            <div className="grid grid-cols-2 gap-3">
-                                {visibleFbt.map((item) => {
-                                    const isFbtInWishlist = !!wishlistItems.find((w) => matchId(w, item));
-                                    return (
-                                        <div
-                                            key={item._id || item.id}
-                                            className="bg-white rounded-xl border border-gray-200/80 p-3 flex flex-col justify-between shadow-2xs relative group"
-                                        >
-                                            {/* Wishlist Heart */}
-                                            <button
-                                                onClick={(e) => {
-                                                    e.preventDefault();
-                                                    handleWishlist(item);
-                                                }}
-                                                aria-label="Save item"
-                                                className={`absolute top-2 right-2 z-10 w-6 h-6 flex items-center justify-center rounded-full transition-all ${isFbtInWishlist
-                                                        ? "text-red-500 bg-red-50"
-                                                        : "text-gray-300 hover:text-red-500 bg-white"
-                                                    }`}
-                                            >
-                                                <Heart
-                                                    size={13}
-                                                    fill={isFbtInWishlist ? "currentColor" : "none"}
-                                                />
-                                            </button>
-
-                                            {/* Mini Image */}
-                                            <div className="w-full aspect-square max-h-[90px] flex items-center justify-center mb-2 overflow-hidden">
-                                                {item.image ? (
-                                                    <img
-                                                        src={`${import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT}/${item.image}`}
-                                                        alt={item.name}
-                                                        className="max-h-full max-w-full object-contain group-hover:scale-105 transition-transform"
-                                                    />
-                                                ) : (
-                                                    <div className="w-16 h-16 rounded bg-[#F4F8EE] flex items-center justify-center text-[#74AA34] font-bold text-xs">
-                                                        Rx
-                                                    </div>
-                                                )}
-                                            </div>
-
-                                            {/* Name */}
-                                            <h4 className="text-xs font-medium text-gray-800 line-clamp-2 leading-tight mb-1.5 min-h-[28px]">
-                                                {item.name}
-                                            </h4>
-
-                                            {/* Price */}
-                                            <div className="mt-auto flex flex-col mb-2">
-                                                <span className="text-xs font-bold text-gray-900">
-                                                    Rs. {(item.effectivePrice || item.price)?.toLocaleString()}
+                    {showBundle && (
+                        <section aria-labelledby="bought-together-heading" className="lg:col-span-12 min-w-0 rounded-2xl border border-[#DCECCA] bg-[#F4F8EE] p-5 sm:p-6">
+                            <h2 id="bought-together-heading" className="text-base font-bold text-gray-900 sm:text-lg">
+                                Frequently bought together
+                            </h2>
+                            <ul className="mt-3 grid gap-x-6 sm:grid-cols-2">
+                                {boughtTogether.map(item => (
+                                    <li key={item._id}>
+                                        <Link to={productPath(item)} className="group flex min-w-0 items-center gap-3 rounded-lg py-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3E6913]">
+                                            <img
+                                                {...getSizedImage(item.image, "default", [96])}
+                                                onError={handleImageError}
+                                                alt=""
+                                                width={48}
+                                                height={48}
+                                                loading="lazy"
+                                                className="h-12 w-12 shrink-0 rounded-lg bg-white object-contain"
+                                            />
+                                            <span className="min-w-0">
+                                                <span className="block text-sm font-medium text-gray-900 group-hover:underline">{item.name}</span>
+                                                <span className="block text-sm font-semibold text-[#3E6913]">
+                                                    Rs. {(item.effectivePrice ?? item.price).toLocaleString()}
                                                 </span>
-                                                {item.effectivePrice && item.effectivePrice < item.price && (
-                                                    <span className="text-xs text-gray-400 line-through">
-                                                        Rs. {item.price?.toLocaleString()}
-                                                    </span>
-                                                )}
-                                            </div>
-
-                                            {/* Quick Add Button */}
-                                            <button
-                                                onClick={() => handleAddToCart(item, 1)}
-                                                className="w-full py-1 text-xs font-bold uppercase rounded-md bg-[#EDF6E5] text-[#3E6913] hover:bg-[#74AA34] hover:text-white transition-colors border border-[#D5EAC3]"
-                                            >
-                                                + Add
-                                            </button>
-                                        </div>
-                                    );
-                                })}
+                                            </span>
+                                        </Link>
+                                    </li>
+                                ))}
+                            </ul>
+                            <div className="mt-2 border-t border-[#DCECCA] pt-4 sm:flex sm:items-center sm:justify-between sm:gap-6">
+                                <p className="flex flex-wrap justify-between gap-x-2 text-sm text-gray-900">
+                                    <span>{bundle.length} items including this product</span>
+                                    <strong>Rs. {bundleTotal.toLocaleString(undefined, { maximumFractionDigits: 2 })}</strong>
+                                </p>
+                                <button
+                                    type="button"
+                                    onClick={addBundle}
+                                    className="mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#3E6913] px-4 py-2 text-sm font-semibold text-white hover:bg-[#325610] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3E6913] sm:mt-0 sm:w-auto"
+                                >
+                                    <ShoppingCart size={16} aria-hidden="true" />
+                                    Add all to cart
+                                </button>
                             </div>
-                        </div>
-
-                        {/* Bundle action */}
-                        <div className="mt-4 pt-3 border-t border-[#DCECCA]">
-                            <button
-                                onClick={() => {
-                                    handleAddToCart(product, 1);
-                                    visibleFbt.forEach((it) => handleAddToCart(it, 1));
-                                    toast.success("Bundle items added to cart!");
-                                }}
-                                className="w-full py-2.5 px-3 rounded-xl bg-white hover:bg-[#74AA34] text-[#3E6913] hover:text-white font-bold text-xs uppercase tracking-wide border border-[#CDE5B7] transition-all shadow-2xs flex items-center justify-center gap-2"
-                            >
-                                <ShoppingCart size={14} />
-                                Add {visibleFbt.length + 1} Items to Cart
-                            </button>
-                        </div>
-                    </div>
+                        </section>
+                    )}
                 </div>
 
                 {/* Middle Navigation Pill Filter Tabs */}
@@ -880,24 +827,25 @@ const ProductDetailPage = () => {
                     </div>
                 </div>
 
-                {/* Related Products Section */}
-                <div className="mt-14 space-y-6">
-                    <div className="flex items-center gap-3">
-                        <div className="w-1.5 h-6 bg-[#74AA34] rounded-full" />
-                        <h2 className="text-xl sm:text-2xl font-bold text-[#74AA34]">
-                            Related Products
-                        </h2>
-                    </div>
+                {relatedProducts.length > 0 && (
+                    <section aria-labelledby="related-products-heading" className="mt-14 space-y-6">
+                        <div className="flex items-center gap-3">
+                            <div className="w-1.5 h-6 bg-[#74AA34] rounded-full" />
+                            <h2 id="related-products-heading" className="text-xl sm:text-2xl font-bold text-[#3E6913]">
+                                Related products
+                            </h2>
+                        </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 auto-rows-fr items-stretch gap-4">
-                        {relatedProducts.map((relProd) => (
-                            <ProductCard
-                                key={relProd._id || relProd.id}
-                                product={relProd}
-                            />
-                        ))}
-                    </div>
-                </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 auto-rows-fr items-stretch gap-4">
+                            {relatedProducts.map((relProd) => (
+                                <ProductCard
+                                    key={relProd._id || relProd.id}
+                                    product={relProd}
+                                />
+                            ))}
+                        </div>
+                    </section>
+                )}
             </div>
         </div>
     );

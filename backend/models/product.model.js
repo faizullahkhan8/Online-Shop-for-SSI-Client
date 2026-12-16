@@ -1,12 +1,14 @@
 import { Schema, SchemaTypes } from "mongoose";
 import { safeHtml } from "../utils/safeHtml.js";
+import { distinctProductSlug, isProductSlug, makeProductSlug, productImportSuffix } from "../utils/productSlug.js";
 
 const productSchema = new Schema(
     {
         revision: { type: Number, default: 0 },
         isArchived: { type: Boolean, default: false },
         name: { type: String, required: true },
-        slug: { type: String, unique: true, sparse: true },
+        slug: { type: String, unique: true, sparse: true, immutable: true },
+        legacySlugs: { type: [String], default: undefined, select: false },
         productType: { type: String, default: "" },
         brand: { type: String, default: "" },
         shortDescription: { type: String, default: "" },
@@ -74,5 +76,20 @@ const productSchema = new Schema(
         timestamps: true,
     },
 );
+
+productSchema.index({ legacySlugs: 1 }, { unique: true, sparse: true });
+
+productSchema.pre("validate", async function () {
+    if (!this.isNew) return;
+    const source = this.slug || this.name;
+    const candidate = isProductSlug(source) ? source : makeProductSlug(source, this._id);
+    const cleaned = candidate.replace(productImportSuffix, "");
+    const base = isProductSlug(cleaned) ? cleaned : candidate;
+    let slug = base;
+    for (let attempt = 0; await this.constructor.exists({ $or: [{ slug }, { legacySlugs: slug }], _id: { $ne: this._id } }).session(this.$session()); attempt++) {
+        slug = distinctProductSlug(base, this._id, attempt);
+    }
+    this.slug = slug;
+});
 
 export default productSchema;

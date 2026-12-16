@@ -1,0 +1,78 @@
+:root {
+  color-scheme: light;
+  --green: #1e4d28;
+  --green-light: #edf6e6;
+  --ink: #18271d;
+  --muted: #526257;
+  --line: #dce6dd;
+  --surface: #f6f9f5;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: var(--surface);
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 0; }
+[hidden] { display: none !important; }
+a { color: var(--green); }
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 3px solid #4d8d3a;
+  outline-offset: 3px;
+}
+
+.shell { width: min(100% - 32px, 1120px); margin-inline: auto; }
+.skip-link { position: absolute; z-index: 1; top: -100px; left: 16px; padding: 10px; background: white; }
+.skip-link:focus { top: 8px; }
+.site-header { background: white; border-bottom: 1px solid var(--line); }
+.header-inner { min-height: 76px; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.brand { display: inline-flex; align-items: center; height: 54px; min-width: 0; }
+.brand img { width: clamp(105px, 29vw, 194px); height: 46px; object-fit: contain; object-position: left center; }
+.header-inner nav { display: flex; gap: 16px; }
+.header-inner nav a { font-weight: 650; text-decoration: none; padding: 12px 0; }
+
+.intro { display: flex; justify-content: space-between; align-items: end; gap: 24px; padding: 38px 0 25px; }
+h1 { color: var(--green); font-size: clamp(2.1rem, 6vw, 3.35rem); font-weight: 760; line-height: 1.04; letter-spacing: -.04em; margin: 0 0 12px; }
+p { margin: 0; color: var(--muted); }
+.intro p { max-width: 44rem; line-height: 1.55; }
+.contact-link {
+  flex: none; min-height: 44px; display: inline-flex; align-items: center; justify-content: center;
+  padding: 10px 15px; border-radius: 9px; background: var(--green); color: white;
+  font-weight: 700; text-decoration: none;
+}
+.contact-link:hover { background: #173d20; }
+.catalog-panel { border: 1px solid var(--line); border-radius: 16px; background: white; }
+.filters { display: grid; grid-template-columns: 1.4fr minmax(0, 1fr) auto; gap: 14px; align-items: end; padding: 20px; }
+.field { display: grid; gap: 6px; min-width: 0; }
+label { font-size: .9rem; font-weight: 675; }
+input, select, button { font: inherit; min-height: 44px; border: 1px solid #bdcabe; border-radius: 8px; }
+input, select { width: 100%; min-width: 0; padding: 9px 11px; background: white; color: var(--ink); }
+button { padding: 9px 14px; font-weight: 650; background: white; color: var(--green); cursor: pointer; }
+button:disabled { cursor: default; color: #65736a; background: #edf1ed; }
+button:not(:disabled):hover { background: var(--green-light); }
+.results-header { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 5px 20px; padding: 16px 20px; border-top: 1px solid var(--line); background: #fbfcfa; }
+.results-header h2 { margin: 0; font-size: 1.12rem; }
+.results-header p { font-size: .91rem; }
+.catalog-results { list-style: none; margin: 0; padding: 0 20px; }
+.catalog-results li { display: grid; gap: 4px; padding: 12px 0; border-top: 1px solid var(--line); }
+.item-name { overflow-wrap: anywhere; font-weight: 670; font-size: .98rem; line-height: 1.45; }
+.item-category { overflow-wrap: anywhere; color: var(--muted); font-size: .85rem; line-height: 1.35; }
+.empty-state { padding: 24px 20px; line-height: 1.55; }
+.pagination { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--line); }
+.pagination span { text-align: center; font-size: .87rem; color: var(--muted); }
+.site-footer { display: flex; gap: 12px 24px; flex-wrap: wrap; margin-top: 22px; padding-bottom: 32px; font-size: .92rem; }
+
+@media (max-width: 700px) {
+  .intro { align-items: start; flex-direction: column; gap: 14px; padding-top: 26px; }
+  .filters { grid-template-columns: minmax(0, 1fr) auto; gap: 12px; }
+  .filters .field:first-child { grid-column: 1 / -1; }
+}
+
+@media (max-width: 410px) {
+  .shell { width: calc(100% - 24px); }
+  .header-inner { min-height: 64px; }
+  .header-inner nav { gap: 12px; }
+  .filters, .results-header, .empty-state, .pagination { padding-inline: 13px; }
+  .catalog-results { padding-inline: 13px; }
+  input, select { font-size: 16px; }
+  button { padding-inline: 10px; }
+}

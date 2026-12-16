@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta name="description" content="Search the Zada Pharmacy medicine catalog and contact the pharmacy to confirm pack, price and availability.">
+  <link rel="canonical" href="https://zadapharmacy.com/medicine-catalog/">
+  <link rel="icon" href="/favicon-butterfly.png" type="image/png">
+  <link rel="stylesheet" href="./catalog-v1.css">
+  <script type="module" src="./catalog-v1.js"></script>
+  <title>Medicine Catalog | Zada Pharmacy</title>
+</head>
+<body>
+  <a class="skip-link" href="#catalog">Skip to catalog</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="/" aria-label="Zada Pharmacy home">
+        <img src="/zada-logo-official-trimmed.png" alt="Zada Pharmacy" width="194" height="46">
+      </a>
+      <nav aria-label="Main navigation">
+        <a href="/products">Shop</a>
+        <a href="/contact-us">Contact</a>
+      </nav>
+    </div>
+  </header>
+  <main id="catalog" class="shell">
+    <section class="intro" aria-labelledby="page-title">
+      <div>
+        <h1 id="page-title">Medicine Catalog</h1>
+        <p>Search by product name, strength or form. The pharmacy can confirm the exact pack, price and availability.</p>
+      </div>
+      <a class="contact-link" href="/contact-us">Contact pharmacy</a>
+    </section>
+    <section class="catalog-panel" aria-labelledby="results-heading">
+      <form class="filters" role="search" id="filters">
+        <div class="field">
+          <label for="search">Search catalog</label>
+          <input id="search" name="q" type="search" maxlength="120" autocomplete="off" placeholder="Enter a product name or strength" disabled>
+        </div>
+        <div class="field">
+          <label for="category">Category</label>
+          <select id="category" name="category" disabled>
+            <option value="">All categories</option>
+          </select>
+        </div>
+        <button class="clear-button" type="reset" id="clear" disabled>Clear filters</button>
+      </form>
+      <div class="results-header">
+        <h2 id="results-heading" tabindex="-1">Catalog entries</h2>
+        <p id="result-count" role="status" aria-live="polite">Loading catalog…</p>
+      </div>
+      <noscript><p class="empty-state">Enable JavaScript to search the catalog. You can also <a href="/contact-us">contact the pharmacy</a>.</p></noscript>
+      <ul class="catalog-results" id="results" aria-label="Catalog results"></ul>
+      <p class="empty-state" id="empty" hidden></p>
+      <nav class="pagination" id="pagination" aria-label="Catalog pages" hidden>
+        <button type="button" id="previous">Previous</button>
+        <span id="current-page"></span>
+        <button type="button" id="next">Next</button>
+      </nav>
+    </section>
+  </main>
+  <footer class="shell site-footer">
+    <a href="/">Zada Pharmacy</a>
+    <a href="/upload-prescription">Upload a prescription</a>
+  </footer>
+</body>
+</html>

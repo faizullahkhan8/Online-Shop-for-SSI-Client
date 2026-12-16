@@ -8,12 +8,13 @@ import { useLocation, useNavigationType } from "react-router-dom";
  * browser history POP back/forward positioning.
  */
 const ScrollToTop = () => {
-    const { pathname, search, hash } = useLocation();
+    const { pathname, search, hash, state } = useLocation();
+    const preserveScroll = state?.preserveScroll === true;
     const navType = useNavigationType();
 
     useEffect(() => {
         // If navigation was a back/forward (POP), let the browser handle scroll restoration
-        if (navType === "POP") {
+        if (navType === "POP" || preserveScroll) {
             return;
         }
 
@@ -34,7 +35,7 @@ const ScrollToTop = () => {
             left: 0,
             behavior: "instant",
         });
-    }, [pathname, search, hash, navType]);
+    }, [pathname, search, hash, navType, preserveScroll]);
 
     return null;
 };

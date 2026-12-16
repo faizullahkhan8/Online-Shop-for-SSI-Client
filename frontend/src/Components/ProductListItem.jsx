@@ -1,3 +1,4 @@
+import { productPath } from "../utils/productPath";
 import { memo, useCallback, useMemo } from "react";
 import {
     Heart,
@@ -49,13 +50,13 @@ const ProductListItem = ({ product }) => {
     }, [productId, isInWishlist, addToWishlist, removeFromWishlist]);
 
     const stock = Number(product?.stock) || 0;
-    const isOutOfStock = stock <= 0;
+    const isOutOfStock = !(product?.inStock ?? (stock > 0));
 
     const handleAddToCart = useCallback((e) => {
         e.preventDefault();
         e.stopPropagation();
         if (!product || isOutOfStock) return;
-        if ((product.variants || []).some(variant => variant.active !== false)) { navigate(`/product/${productId}`); return; }
+        if (product.hasOptions ?? (product.variants || []).some(variant => variant.active !== false)) { navigate(productPath(product)); return; }
         dispatch(addToCart({ ...product, quantity: 1 }));
         toast.success(`${product?.name || "Product"} added to cart!`);
     }, [product, productId, isOutOfStock, dispatch, navigate]);
@@ -79,7 +80,7 @@ const ProductListItem = ({ product }) => {
     return (
         <div className="group bg-white border border-gray-200/90 rounded-2xl p-4 flex flex-col md:flex-row gap-5 hover:border-primary/50 hover:shadow-md transition-all relative">
             <div className="w-full md:w-48 h-48 bg-primary-pale rounded-xl flex-shrink-0 flex items-center justify-center relative p-3 overflow-hidden border border-gray-100/90">
-                <Link to={`/product/${productId}`} className="w-full h-full flex items-center justify-center">
+                <Link to={productPath(product)} className="w-full h-full flex items-center justify-center">
                     <img
                         src={imageSrc}
                         alt={product?.name || "Product"}
@@ -112,7 +113,7 @@ const ProductListItem = ({ product }) => {
                             <span className="text-xs font-extrabold uppercase tracking-wider text-[#74AA34] bg-[#EDF6E5] px-2 py-0.5 rounded-md">
                                 {product?.category?.name || "Healthcare"}
                             </span>
-                            <Link to={`/product/${productId}`}>
+                            <Link to={productPath(product)}>
                                 <h3 className="text-base font-bold text-gray-900 group-hover:text-primary transition-colors mt-1">
                                     {product?.name || "Healthcare Product"}
                                 </h3>
@@ -153,13 +154,13 @@ const ProductListItem = ({ product }) => {
                         </div>
                     </div>
 
-                    <p className="text-gray-600 text-xs sm:text-sm leading-relaxed line-clamp-2 mb-4 max-w-xl">
-                        {product?.description ||
-                            "Authentic healthcare essential sourced directly from licensed pharmaceutical manufacturers with guaranteed quality."}
-                    </p>
+                    {product?.requiresPrescription === true && <p className="mb-2 text-xs font-medium text-primary-dark">Prescription required</p>}
+                    {product?.description && (
+                        <p className="text-gray-600 text-xs sm:text-sm leading-relaxed line-clamp-2 mb-4 max-w-xl">{product.description}</p>
+                    )}
                 </div>
 
-                <div className="flex items-center justify-between mt-auto pt-3 border-t border-gray-100">
+                <div className="mt-auto flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 pt-3">
                     <div className="flex items-center gap-3">
                         <div className="flex items-center gap-1.5 px-2 py-0.5 bg-primary-pale rounded-md border border-primary-light">
                             <ShieldCheck
@@ -183,7 +184,7 @@ const ProductListItem = ({ product }) => {
 
                     <div className="flex items-center gap-2.5">
                         <Link
-                            to={`/product/${productId}`}
+                            to={productPath(product)}
                             className="flex items-center gap-1 text-xs font-bold text-primary hover:text-primary-dark uppercase tracking-wider transition-colors group/link"
                         >
                             Details

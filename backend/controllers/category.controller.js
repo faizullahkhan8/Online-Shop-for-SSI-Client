@@ -1,3 +1,5 @@
+import { readPage, readView } from "../utils/readRepresentation.js";
+import { catalogCategory, categorySeoProducts, categorySitemapEntries } from "../services/categoryPages.js";
 import { safeError } from "../utils/safeLog.js";
 import expressAsyncHandler from "express-async-handler";
 import { getLocalCategoryModel } from "../config/localDb.js";
@@ -28,9 +30,9 @@ export const createCategory = expressAsyncHandler(async (req, res, next) => {
             ? parentId
             : null;
 
-    const category = await CategoryModel.create({ 
-        name: name.trim(), 
-        parentId: normalizedParentId, 
+    const category = await CategoryModel.create({
+        name: name.trim(),
+        parentId: normalizedParentId,
         isActive,
         image: req.image?.filePath || "",
         imagekitFileId: req.image?.fileId || ""
@@ -52,13 +54,28 @@ export const getAllCategories = expressAsyncHandler(async (req, res, next) => {
         return next(new ErrorResponse("Category model not found", 404));
     }
 
-    const categories = await CategoryModel.find().populate("parentId");
+    const view = readView(req.query, ["summary"]);
+    const query = CategoryModel.find();
+    if (view) query.select("name slug parentId image isActive").populate("parentId", "name slug");
+    else query.populate("parentId");
+    const categories = await query.lean();
 
     res.status(200).json({
         success: true,
         message: "Categories fetched successfully",
         categories,
     });
+});
+
+export const getCategoryPage = expressAsyncHandler(async (req, res) => {
+    const view = readView(req.query, ["seo"]);
+    const category = await catalogCategory(req.params.reference);
+    const listing = view === "seo" && await categorySeoProducts(category.category._id, readPage({ page: req.query.page }, 12, 12));
+    res.json({ success: true, ...category, ...(listing && { listing }) });
+});
+
+export const getCategorySeoLinks = expressAsyncHandler(async (_req, res) => {
+    res.json({ success: true, categories: await categorySitemapEntries() });
 });
 
 export const deleteCategory = expressAsyncHandler(async (req, res, next) => {
