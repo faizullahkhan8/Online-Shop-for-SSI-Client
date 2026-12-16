@@ -1,26 +1,22 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import apiClient from "../apiClient.js";
 
-export const useGetMenus = () => {
+export const useGetMenus = (admin = false) => {
     const queryClient = useQueryClient();
+    const queryKey = ["menus", admin ? "admin" : "public"];
+    const queryFn = async ({ signal }) => {
+        const response = await apiClient.get(admin ? "/menus/admin" : "/menus", { signal });
+        return response.data;
+    };
 
     const { data, isLoading: loading, error } = useQuery({
-        queryKey: ["menus"],
-        queryFn: async () => {
-            const response = await apiClient.get("/menus");
-            return response.data;
-        }
+        queryKey,
+        queryFn,
     });
 
     const getMenus = async () => {
         try {
-            return await queryClient.fetchQuery({
-                queryKey: ["menus"],
-                queryFn: async () => {
-                    const response = await apiClient.get("/menus");
-                    return response.data;
-                }
-            });
+            return await queryClient.fetchQuery({ queryKey, queryFn });
         } catch (error) {
             console.error("Error fetching menus:", error);
             throw error;

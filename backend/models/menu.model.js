@@ -9,12 +9,16 @@ const menuSchema = new Schema(
         },
         type: {
             type: String,
-            enum: ["CATEGORY", "CUSTOM_LINK", "PAGE"],
+            enum: ["CATEGORY", "CUSTOM_LINK", "PAGE", "COLLECTION"],
             default: "CUSTOM_LINK",
         },
         link: {
             type: String,
             required: true,
+        },
+        collectionId: {
+            type: Schema.Types.ObjectId,
+            ref: "ProductCollection",
         },
         parentId: {
             type: Schema.Types.ObjectId,

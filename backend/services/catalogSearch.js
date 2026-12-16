@@ -3,7 +3,7 @@ import { getLocalProductModel, getLocalCategoryModel, getLocalPromotionModel, ge
 import { ErrorResponse } from "../utils/ErrorResponse.js";
 
 const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const sorts = { newest: { createdAt: -1, _id: -1 }, relevance: { _relevance: -1, sold: -1, _id: -1 }, price_asc: { effectivePrice: 1, _id: 1 }, price_desc: { effectivePrice: -1, _id: 1 }, bestselling: { sold: -1, _id: -1 }, rating: { averageRating: -1, reviewCount: -1, _id: -1 } };
+const sorts = { newest: { createdAt: -1, _id: -1 }, relevance: { _relevance: -1, sold: -1, _id: -1 }, name_asc: { _sortName: 1, _id: 1 }, price_asc: { effectivePrice: 1, _id: 1 }, price_desc: { effectivePrice: -1, _id: 1 }, bestselling: { sold: -1, _id: -1 }, rating: { averageRating: -1, reviewCount: -1, _id: -1 } };
 const scalar = (value, name, fallback = "") => {
     if (value === undefined) return fallback;
     if (typeof value !== "string" || value.length > 250) throw new ErrorResponse(`Invalid ${name}`, 400);
@@ -59,11 +59,17 @@ function categoryIds(tokens, categories) {
     return [...selected].map(id => new Types.ObjectId(id));
 }
 
-export async function searchCatalog(query, { archived = false } = {}) {
+export async function searchCatalog(query, {
+    archived = false, productIds = null, preserveProductOrder = false, prescriptionRequired, exactCategoryId,
+} = {}) {
     const f = parseCatalogQuery(query);
     const Product = getLocalProductModel(), Promotion = getLocalPromotionModel(), Review = getLocalReviewModel(), Vendor = getLocalVendorModel();
     const categories = await getLocalCategoryModel().find({}).select("name parentId isActive").lean();
     const base = archived ? { isArchived: true } : { isArchived: { $ne: true } };
+    const collectionIds = productIds?.map(id => new Types.ObjectId(id));
+    if (collectionIds) base._id = { $in: collectionIds };
+    if (typeof prescriptionRequired === "boolean") base.requiresPrescription = prescriptionRequired;
+    if (exactCategoryId) base.category = new Types.ObjectId(exactCategoryId);
     if (f.productType) base.productType = f.productType;
     const regex = escapeRegex(f.search);
     if (regex) base.$or = ["name", "brand", "variants.sku"].map(field => ({ [field]: { $regex: regex, $options: "i" } }));
@@ -74,7 +80,7 @@ export async function searchCatalog(query, { archived = false } = {}) {
             filter._id = { $ne: new Types.ObjectId(f.currentPromotionId) };
         }
         const excluded = await Promotion.find(filter).select("products").lean();
-        base._id = { $nin: excluded.flatMap(p => p.products) };
+        base._id = { ...base._id, $nin: excluded.flatMap(p => p.products) };
     }
     const now = new Date();
     const pipeline = [
@@ -86,6 +92,10 @@ export async function searchCatalog(query, { archived = false } = {}) {
         { $set: { _offers: { $cond: [{ $gt: [{ $size: "$_active" }, 0] }, { $map: { input: "$_active", as: "v", in: { price: promotedPrice("$$v.price"), regularPrice: roundPrice("$$v.price"), stock: { $cond: ["$_shared", "$stock", { $min: ["$$v.stock", "$stock"] }] } } } }, [{ price: promotedPrice("$price"), regularPrice: roundPrice("$price"), stock: { $cond: [{ $gt: [{ $size: { $ifNull: ["$variants", []] } }, 0] }, 0, "$stock"] } }]] } } },
         { $set: { regularPrice: { $min: "$_offers.regularPrice" }, effectivePrice: { $min: "$_offers.price" }, effectiveMaxPrice: { $max: "$_offers.price" }, availableStock: { $max: "$_offers.stock" }, promotion: { $cond: [{ $gt: [{ $size: "$_promotions" }, 0] }, { id: "$_promotion._id", title: "$_promotion.title", type: "$_promotion.type", discountType: "$_promotion.discountType", discountValue: "$_promotion.discountValue" }, null] }, _relevance: regex ? { $add: [{ $cond: [{ $regexMatch: { input: "$name", regex: `^${regex}$`, options: "i" } }, 8, 0] }, { $cond: [{ $regexMatch: { input: "$name", regex: `^${regex}`, options: "i" } }, 4, 0] }, { $cond: [{ $regexMatch: { input: { $ifNull: ["$brand", ""] }, regex, options: "i" } }, 2, 0] }] } : 0 } },
     ];
+    const collectionOrder = preserveProductOrder && collectionIds
+        ? { _collectionPosition: { $indexOfArray: [collectionIds, "$_id"] } } : null;
+    if (collectionOrder) pipeline.push({ $set: collectionOrder });
+    if (f.sort === "name_asc") pipeline.push({ $set: { _sortName: { $toLower: "$name" } } });
     const filters = {};
     if (f.categories.length) filters.category = { category: { $in: categoryIds(f.categories, categories) } };
     if (f.brands.length) filters.brand = { brand: { $in: f.brands } };
@@ -99,8 +109,14 @@ export async function searchCatalog(query, { archived = false } = {}) {
     if (offerConditions.length) filters.offers = { $expr: { $anyElementTrue: [{ $map: { input: "$_offers", as: "offer", in: { $and: offerConditions } } }] } };
     if (f.availability === "out_of_stock") filters.availability = { availableStock: { $lte: 0 } };
     const match = omit => ({ $match: { $and: [{}, ...Object.entries(filters).filter(([key]) => key !== omit).map(([, value]) => value)] } });
+    const projection = collectionIds ? { $project: {
+        name: 1, slug: 1, price: 1, image: 1, stock: 1, category: 1, vendor: 1, requiresPrescription: 1,
+        regularPrice: 1, effectivePrice: 1, effectiveMaxPrice: 1, availableStock: 1,
+        promotion: 1, averageRating: 1, reviewCount: 1,
+        variants: { $map: { input: "$_active", as: "variant", in: { active: true, price: "$$variant.price" } } },
+    } } : { $unset: ["_promotions", "_promotion", "_reviews", "_active", "_shared", "_offers", "_relevance", "_sortName", "_collectionPosition"] };
     const groups = {
-        products: [match(), { $sort: sorts[f.sort] }, { $skip: (f.page - 1) * f.limit }, { $limit: f.limit }, { $unset: ["_promotions", "_promotion", "_reviews", "_active", "_shared", "_offers", "_relevance"] }],
+        products: [match(), { $sort: collectionOrder ? { _collectionPosition: 1 } : sorts[f.sort] }, { $skip: (f.page - 1) * f.limit }, { $limit: f.limit }, projection],
         total: [match(), { $count: "count" }],
     };
     if (f.facets) {

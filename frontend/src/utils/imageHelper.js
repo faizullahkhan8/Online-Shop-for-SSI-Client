@@ -26,6 +26,22 @@ export const getImageUrl = (img, type = "default") => {
     return img;
 };
 
+export function getSizedImage(img, type, widths, sizes) {
+    const src = getImageUrl(img, type);
+    if (!src.startsWith("https://ik.imagekit.io/")) return { src };
+
+    const url = new URL(src);
+    if (url.searchParams.has("tr") || url.searchParams.has("ik-s") || url.pathname.includes("/tr:")) return { src };
+    const resized = width => {
+        url.searchParams.set("tr", `w-${width},q-75,c-at_max`);
+        return url.href;
+    };
+    return {
+        src: resized(widths[0]),
+        ...(sizes && { srcSet: widths.map(width => `${resized(width)} ${width}w`).join(", "), sizes }),
+    };
+}
+
 export const handleImageError = (e, type = "default") => {
     e.target.onerror = null;
     e.target.src = PLACEHOLDERS[type] || PLACEHOLDERS.default;

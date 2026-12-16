@@ -203,6 +203,9 @@ const AdminSidebar = ({ mobile = false, onNavigate }) => {
                         >
                             Add Product
                         </MenuItem>
+                        <MenuItem component={<NavLink to="/admin-dashboard/products/collections" />} icon={<Layers size={16} />}>
+                            Collections
+                        </MenuItem>
                     </SubMenu>
 
                     <SubMenu

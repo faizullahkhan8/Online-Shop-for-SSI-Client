@@ -35,7 +35,7 @@ export function FilterPanel({ filters, facets = {}, onChange, mobile = false, up
     const id = useId();
     return <div className="space-y-5">
         {!mobile && <div className="flex items-center justify-between border-b border-gray-200 pb-4"><h2 className="flex items-center gap-2 text-base font-semibold text-gray-900"><SlidersHorizontal size={17} aria-hidden="true" />Filters</h2>{updating && <span className="text-xs text-gray-500">Updating…</span>}</div>}
-        <Options title="Categories" options={categoryOptions(facets.categories)} selected={filters.category} onChange={category => onChange({ category })} />
+        {facets.categories?.length > 0 && <Options title="Categories" options={categoryOptions(facets.categories)} selected={filters.category} onChange={category => onChange({ category })} />}
         <PriceFilter filters={filters} onChange={onChange} mobile={mobile} range={facets.priceRange} />
         {(facets.brands?.length > 0 || filters.brand.length > 0) && <Options title="Brands" options={facets.brands} selected={filters.brand} onChange={brand => onChange({ brand })} />}
         {(facets.vendors?.length > 0 || filters.vendor.length > 0) && <Options title="Suppliers" options={facets.vendors} selected={filters.vendor} onChange={vendor => onChange({ vendor })} />}

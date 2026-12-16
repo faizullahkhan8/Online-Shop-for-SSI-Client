@@ -8,6 +8,7 @@ const catgorySchema = new Schema({
         trim: true,
         lowercase: true
     },
+    slug: { type: String, trim: true },
     parentId: {
         type: Schema.Types.ObjectId,
         ref: "Category",

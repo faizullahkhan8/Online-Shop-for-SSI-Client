@@ -2,6 +2,7 @@ import { safeError } from "../utils/safeLog.js";
 import mongoose from "mongoose";
 import userSchema from "../models/user.model.js";
 import productSchema from "../models/product.model.js";
+import productCollectionSchema from "../models/productCollection.model.js";
 import categorySchema from "../models/category.model.js";
 import orderSchema from "../models/order.model.js";
 import wishlistSchema from "../models/wishlist.model.js";
@@ -22,6 +23,7 @@ let connectionPromise = null;
 let localDbConnection = null;
 let localUserModel;
 let localProductModel;
+let localProductCollectionModel;
 let localCategoryModel;
 let localOrderModel;
 let localWishlistModel;
@@ -61,6 +63,7 @@ export const connectToDB = async () => {
                 "Product",
                 productSchema,
             );
+            localProductCollectionModel = localDbConnection.model("ProductCollection", productCollectionSchema);
             localCategoryModel = localDbConnection.model(
                 "Category",
                 categorySchema,
@@ -102,6 +105,7 @@ export const connectToDB = async () => {
 
 export const getLocalUserModel = () => localUserModel || null;
 export const getLocalProductModel = () => localProductModel || null;
+export const getLocalProductCollectionModel = () => localProductCollectionModel || null;
 export const getLocalCategoryModel = () => localCategoryModel || null;
 export const getLocalOrderModel = () => localOrderModel || null;
 export const getLocalWishlistModel = () => localWishlistModel || null;

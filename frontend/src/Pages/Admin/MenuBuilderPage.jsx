@@ -1,22 +1,24 @@
+import { categoryPath } from "../../utils/categoryPath.js";
 import { PageLoading } from "../../Components/UI/PageLoading";
 import { QueryError } from "../../UI/QueryState";
 import { FormField, FieldLabel, FieldControl } from "../../UI/FormField";
-import React, { useState, useEffect } from "react";
+import { useState } from "react";
 import { toast } from "react-toastify";
-import { 
-    useGetMenus, 
-    useCreateMenu, 
-    useUpdateMenu, 
-    useDeleteMenu 
+import {
+    useGetMenus,
+    useCreateMenu,
+    useUpdateMenu,
+    useDeleteMenu
 } from "../../api/hooks/menu.api.js";
-import { 
-    Plus, 
-    Edit, 
-    Trash2, 
-    ListTree, 
-    Link as LinkIcon, 
-    FileText, 
+import {
+    Plus,
+    Edit,
+    Trash2,
+    ListTree,
+    Link as LinkIcon,
+    FileText,
     FolderTree,
+    Layers,
     ChevronDown,
     ChevronRight,
     Save,
@@ -24,15 +26,26 @@ import {
     Loader
 } from "lucide-react";
 import { useGetAllCategories } from "../../api/hooks/category.api";
+import { useCollections } from "../../api/hooks/collection.api";
+import { usePendingActions } from "../../hooks/usePendingActions";
+
+const linkTypes = [
+    { type: "CATEGORY", label: "Product Category", icon: FolderTree },
+    { type: "COLLECTION", label: "Product Collection", icon: Layers },
+    { type: "CUSTOM_LINK", label: "Custom URL", icon: LinkIcon },
+    { type: "PAGE", label: "Static Page", icon: FileText },
+];
 
 const MenuBuilderPage = () => {
-    const { data: menuData, loading: fetchLoading, error: queryError } = useGetMenus();
+    const { data: menuData, loading: fetchLoading, error: queryError } = useGetMenus(true);
     const { createMenu, loading: createLoading } = useCreateMenu();
     const { updateMenu, loading: updateLoading } = useUpdateMenu();
     const { deleteMenu } = useDeleteMenu();
+    const { pending, run, isLocked } = usePendingActions();
     const { data: categoriesData } = useGetAllCategories();
 
     const menus = menuData?.menus || [];
+    const collectionMenus = menuData?.collections || [];
     const categories = categoriesData?.categories || [];
     const [isFormOpen, setIsFormOpen] = useState(false);
     const [editingItem, setEditingItem] = useState(null);
@@ -42,11 +55,38 @@ const MenuBuilderPage = () => {
         title: "",
         type: "CUSTOM_LINK",
         link: "",
+        collectionId: "",
         parentId: "",
         order: 0,
     });
 
-    // Categories are loaded automatically via React Query
+    const isCollection = formData.type === "COLLECTION";
+    const {
+        data: collectionsData, isPending: collectionsLoading, isError: collectionsError, refetch: reloadCollections,
+    } = useCollections(true, isFormOpen && isCollection);
+    const discoverable = (collectionsData?.collections || []).filter(collection => collection.visibility === "discoverable");
+    const retainedTarget = isCollection && formData.collectionId && formData.collectionId === editingItem?.collectionId
+        && !discoverable.some(collection => collection._id === formData.collectionId);
+
+    const selectType = type => {
+        if (type === formData.type) return;
+        setFormData(previous => ({
+            ...previous, type, link: "",
+            collectionId: type === "COLLECTION" ? editingItem?.collectionId || "" : "",
+            parentId: type === "COLLECTION" ? "" : previous.parentId,
+            order: type === "COLLECTION" && !editingItem
+                ? Math.max(-1, ...collectionMenus.map(item => item.order)) + 1 : previous.order,
+        }));
+    };
+
+    const selectCollection = id => {
+        const choice = discoverable.find(collection => collection._id === id);
+        const previousChoice = discoverable.find(collection => collection._id === formData.collectionId);
+        setFormData({
+            ...formData, collectionId: id,
+            title: !formData.title.trim() || formData.title === previousChoice?.title ? choice?.title || "" : formData.title,
+        });
+    };
 
     const handleOpenForm = (item = null, parentId = "") => {
         if (item) {
@@ -55,6 +95,7 @@ const MenuBuilderPage = () => {
                 title: item.title,
                 type: item.type,
                 link: item.link,
+                collectionId: item.collectionId || "",
                 parentId: item.parentId || "",
                 order: item.order,
             });
@@ -64,7 +105,8 @@ const MenuBuilderPage = () => {
                 title: "",
                 type: "CUSTOM_LINK",
                 link: "",
-                parentId: parentId,
+                collectionId: "",
+                parentId,
                 order: 0,
             });
         }
@@ -73,6 +115,7 @@ const MenuBuilderPage = () => {
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        if (createLoading || updateLoading) return;
         try {
             if (editingItem) {
                 await updateMenu(editingItem._id, formData);
@@ -87,11 +130,13 @@ const MenuBuilderPage = () => {
         }
     };
 
-    const handleDelete = async (id) => {
-        if (!window.confirm("Are you sure? This will also delete all sub-menus.")) return;
+    const handleDelete = async (node) => {
+        const prompt = node.type === "COLLECTION" ? "Remove this collection from the storefront menu?"
+            : "Are you sure? This will also delete all sub-menus.";
+        if (isLocked(node._id) || !window.confirm(prompt)) return;
         try {
-            await deleteMenu(id);
-            toast.success("Menu deleted");
+            const result = await run(node._id, "Deleting…", () => deleteMenu(node._id));
+            if (result?.success) toast.success("Menu deleted");
         } catch (error) {
             toast.error("Failed to delete menu");
         }
@@ -110,6 +155,7 @@ const MenuBuilderPage = () => {
     const getIconForType = (type) => {
         switch (type) {
             case "CATEGORY": return <FolderTree size={16} className="text-blue-500" />;
+            case "COLLECTION": return <Layers size={16} className="text-primary-dark" />;
             case "CUSTOM_LINK": return <LinkIcon size={16} className="text-purple-500" />;
             case "PAGE": return <FileText size={16} className="text-green-500" />;
             default: return <LinkIcon size={16} />;
@@ -123,12 +169,12 @@ const MenuBuilderPage = () => {
             if (node._id === excludeId) return; // Prevent setting self or children as parent
             options.push({ _id: node._id, label: prefix + node.title });
             if (node.children?.length > 0) {
-                options = [...options, ...getParentOptions(node.children, prefix + "— ", excludeId)];
+                options = [...options, ...getParentOptions(node.children, prefix + "â€” ", excludeId)];
             }
         });
         return options;
     };
-    
+
     const parentOptions = getParentOptions(menus, "", editingItem?._id);
 
     const renderTree = (nodes, depth = 0) => {
@@ -142,11 +188,11 @@ const MenuBuilderPage = () => {
 
                     return (
                         <div key={node._id} className="flex flex-col gap-2">
-                            <div 
-                                className={`flex items-center justify-between p-4 bg-white border-2 border-gray-100 rounded-2xl shadow-sm hover:shadow-md hover:border-primary-light transition-all`}
+                            <div
+                                className={`flex flex-wrap items-center justify-between gap-2 p-4 bg-white border-2 border-gray-100 rounded-2xl shadow-sm hover:shadow-md hover:border-primary-light transition-all`}
                                 style={{ marginLeft: `${depth * 24}px` }}
                             >
-                                <div className="flex items-center gap-3">
+                                <div className="flex min-w-0 flex-wrap items-center gap-3">
                                     {hasChildren ? (
                                         <button onClick={() => toggleExpand(node._id)} className="text-gray-400 hover:text-gray-600">
                                             {isExpanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
@@ -159,35 +205,35 @@ const MenuBuilderPage = () => {
                                         <span className="font-semibold text-gray-800">{node.title}</span>
                                     </div>
                                     <span className="text-xs text-gray-400 bg-gray-50 px-2 py-0.5 rounded border border-gray-100">
-                                        {node.link}
+                                        {node.type === "COLLECTION" && !node.isVisible ? "Hidden from storefront" : node.link}
                                     </span>
                                     <span className="text-xs text-gray-400 font-mono">
                                         Order: {node.order}
                                     </span>
                                 </div>
-                                
+
                                 <div className="flex items-center gap-2">
-                                    <button 
-                                        onClick={() => handleOpenForm(null, node._id)}
-                                        className="text-xs font-medium text-primary hover:text-blue-800 bg-primary-pale px-2 py-1 rounded"
-                                    >
-                                        Add Child
-                                    </button>
+                                    {node.type !== "COLLECTION" && (
+                                        <button onClick={() => handleOpenForm(null, node._id)}
+                                            className="text-xs font-medium text-primary hover:text-blue-800 bg-primary-pale px-2 py-1 rounded">
+                                            Add Child
+                                        </button>
+                                    )}
                                     <button aria-label="Edit"
                                         onClick={() => handleOpenForm(node)}
                                         className="text-gray-500 hover:text-gray-700 bg-gray-50 p-1.5 rounded"
                                     >
                                         <Edit size={16} />
                                     </button>
-                                    <button aria-label="Delete item"
-                                        onClick={() => handleDelete(node._id)}
+                                    <button aria-label={pending[node._id] || "Delete item"} disabled={Boolean(pending[node._id])}
+                                        onClick={() => handleDelete(node)}
                                         className="text-red-500 hover:text-red-700 bg-red-50 p-1.5 rounded"
                                     >
-                                        <Trash2 size={16} />
+                                        {pending[node._id] ? <Loader size={16} className="animate-spin" /> : <Trash2 size={16} />}
                                     </button>
                                 </div>
                             </div>
-                            
+
                             {hasChildren && isExpanded && (
                                 renderTree(node.children, depth + 1)
                             )}
@@ -211,7 +257,7 @@ const MenuBuilderPage = () => {
                     </h1>
                     <p className="text-gray-500 text-sm mt-1">Design and arrange your header navigation</p>
                 </div>
-                <button 
+                <button
                     onClick={() => handleOpenForm(null)}
                     className="bg-primary hover:bg-primary-dark text-white px-5 py-2.5 rounded-xl font-bold flex items-center gap-2 shadow-sm hover:shadow-lg hover:shadow-primary/30 transition-all hover:-translate-y-0.5"
                 >
@@ -224,7 +270,7 @@ const MenuBuilderPage = () => {
                     <ListTree size={48} className="text-gray-300 mb-4" />
                     <h3 className="text-lg font-bold text-gray-900 mb-1">No Menu Items</h3>
                     <p className="text-gray-500 text-sm mb-4">Start building your navigation menu by adding your first item.</p>
-                    <button 
+                    <button
                         onClick={() => handleOpenForm(null)}
                         className="bg-gray-900 hover:bg-gray-800 text-white px-4 py-2 rounded-lg font-medium transition-colors text-sm"
                     >
@@ -236,6 +282,16 @@ const MenuBuilderPage = () => {
                     {renderTree(menus)}
                 </div>
             )}
+
+            <section aria-labelledby="collection-menu-heading" className="mt-6 rounded-2xl border border-gray-200 bg-white p-6">
+                <h2 id="collection-menu-heading" className="mb-3 flex items-center gap-2 font-bold text-gray-900">
+                    <Layers size={20} className="text-primary-dark" aria-hidden="true" />
+                    Collections
+                </h2>
+                {collectionMenus.length ? renderTree(collectionMenus) : (
+                    <p className="text-sm text-gray-500">Choose Product Collection when adding a menu item to show it in the storefront dropdown.</p>
+                )}
+            </section>
 
             {/* Premium Modal Form */}
             {isFormOpen && (
@@ -252,15 +308,15 @@ const MenuBuilderPage = () => {
                                 <X size={20} />
                             </button>
                         </div>
-                        
+
                         <form onSubmit={handleSubmit} className="p-6 flex flex-col gap-6 overflow-y-auto">
-                            
+
                             {/* Section 1: Basic Info */}
                             <FormField className="flex flex-col gap-2">
                                 <FieldLabel className="text-sm font-bold text-gray-800">Display Title</FieldLabel>
                                 <FieldControl
-                                    type="text" 
-                                    required
+                                    type="text"
+                                    required={!isCollection}
                                     value={formData.title}
                                     onChange={e => setFormData({...formData, title: e.target.value})}
                                     placeholder="e.g., Winter Collection"
@@ -271,63 +327,45 @@ const MenuBuilderPage = () => {
 
                             <hr className="border-gray-100" />
 
-                            {/* Section 2: Link Type Cards */}
-                            <div className="flex flex-col gap-3">
-                                <label className="text-sm font-bold text-gray-800">What should this link to?</label>
-                                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                                    {/* Type: Category */}
-                                    <div 
-                                        onClick={() => setFormData({...formData, type: "CATEGORY", link: ""})}
-                                        className={`cursor-pointer rounded-xl border p-4 flex flex-col gap-2 transition-all ${
-                                            formData.type === "CATEGORY" 
-                                            ? "border-primary bg-primary-pale ring-2 ring-primary-light" 
-                                            : "border-gray-200 hover:border-gray-300 hover:bg-gray-50"
-                                        }`}
-                                    >
-                                        <FolderTree size={20} className={formData.type === "CATEGORY" ? "text-primary-dark" : "text-gray-400"} />
-                                        <div>
-                                            <div className="font-semibold text-gray-900 text-sm">Product Category</div>
-                                            <div className="text-xs text-gray-500 mt-0.5 leading-tight">Link directly to an existing product category.</div>
-                                        </div>
-                                    </div>
-                                    
-                                    {/* Type: Custom */}
-                                    <div 
-                                        onClick={() => setFormData({...formData, type: "CUSTOM_LINK", link: ""})}
-                                        className={`cursor-pointer rounded-xl border p-4 flex flex-col gap-2 transition-all ${
-                                            formData.type === "CUSTOM_LINK" 
-                                            ? "border-primary bg-primary-pale ring-2 ring-primary-light" 
-                                            : "border-gray-200 hover:border-gray-300 hover:bg-gray-50"
-                                        }`}
-                                    >
-                                        <LinkIcon size={20} className={formData.type === "CUSTOM_LINK" ? "text-primary-dark" : "text-gray-400"} />
-                                        <div>
-                                            <div className="font-semibold text-gray-900 text-sm">Custom URL</div>
-                                            <div className="text-xs text-gray-500 mt-0.5 leading-tight">Link to specific filters, tags, or external sites.</div>
-                                        </div>
-                                    </div>
-
-                                    {/* Type: Page */}
-                                    <div 
-                                        onClick={() => setFormData({...formData, type: "PAGE", link: ""})}
-                                        className={`cursor-pointer rounded-xl border p-4 flex flex-col gap-2 transition-all ${
-                                            formData.type === "PAGE" 
-                                            ? "border-primary bg-primary-pale ring-2 ring-primary-light" 
-                                            : "border-gray-200 hover:border-gray-300 hover:bg-gray-50"
-                                        }`}
-                                    >
-                                        <FileText size={20} className={formData.type === "PAGE" ? "text-primary-dark" : "text-gray-400"} />
-                                        <div>
-                                            <div className="font-semibold text-gray-900 text-sm">Static Page</div>
-                                            <div className="text-xs text-gray-500 mt-0.5 leading-tight">Link to informational pages like About or Contact.</div>
-                                        </div>
-                                    </div>
+                            <fieldset>
+                                <legend className="mb-2 text-sm font-bold text-gray-800">What should this link to?</legend>
+                                <div className="grid grid-cols-2 gap-3">
+                                    {linkTypes.map(({ type, label, icon: Icon }) => (
+                                        <label key={type} className="cursor-pointer">
+                                            <input type="radio" name="menu-link-type" className="peer sr-only"
+                                                checked={type === formData.type} onChange={() => selectType(type)} />
+                                            <span className="flex h-full items-center gap-2 rounded-xl border border-gray-200 p-3 text-sm font-semibold text-gray-900 peer-checked:border-primary peer-checked:bg-primary-pale peer-focus-visible:outline-2 peer-focus-visible:outline-primary">
+                                                <Icon size={18} className="shrink-0 text-primary-dark" aria-hidden="true" /> {label}
+                                            </span>
+                                        </label>
+                                    ))}
                                 </div>
-                            </div>
+                            </fieldset>
 
                             {/* Section 3: Dynamic Link Input */}
                             <div className="bg-gray-50 rounded-xl p-5 border border-gray-100">
-                                {formData.type === "CATEGORY" ? (
+                                {isCollection ? (
+                                    <FormField className="flex flex-col gap-2">
+                                        <FieldLabel className="text-sm font-bold text-gray-800">Select Product Collection</FieldLabel>
+                                        <FieldControl as="select" value={formData.collectionId} required
+                                            disabled={collectionsLoading || collectionsError}
+                                            onChange={e => selectCollection(e.target.value)}
+                                            className="rounded-xl border-2 border-gray-200 bg-white p-3 text-sm">
+                                            <option value="">{collectionsLoading ? "Loading collections..." : "Choose a collection"}</option>
+                                            {retainedTarget && <option value={formData.collectionId}>{editingItem.title} (hidden from storefront)</option>}
+                                            {discoverable.map(collection => (
+                                                <option key={collection._id} value={collection._id}>{collection.title}</option>
+                                            ))}
+                                        </FieldControl>
+                                        {collectionsError ? (
+                                            <button type="button" onClick={() => reloadCollections()} className="self-start text-sm font-semibold text-primary-dark">
+                                                Could not load collections. Retry
+                                            </button>
+                                        ) : !collectionsLoading && discoverable.length === 0 && (
+                                            <p className="text-xs text-gray-500">Set a collection to Discoverable to add it to the menu.</p>
+                                        )}
+                                    </FormField>
+                                ) : formData.type === "CATEGORY" ? (
                                     <FormField className="flex flex-col gap-2">
                                         <FieldLabel className="text-sm font-bold text-gray-800">Select Target Category</FieldLabel>
                                         <FieldControl as="select"
@@ -338,7 +376,7 @@ const MenuBuilderPage = () => {
                                         >
                                             <option value="">-- Click to choose a category --</option>
                                             {categories.map(cat => (
-                                                <option key={cat._id} value={`/products?category=${encodeURIComponent(cat._id)}`}>
+                                                <option key={cat._id} value={categoryPath(cat)}>
                                                     {cat.name}
                                                 </option>
                                             ))}
@@ -352,7 +390,7 @@ const MenuBuilderPage = () => {
                                                 https://yourdomain.com
                                             </span>
                                             <FieldControl
-                                                type="text" 
+                                                type="text"
                                                 required
                                                 value={formData.link}
                                                 onChange={e => setFormData({...formData, link: e.target.value})}
@@ -369,7 +407,7 @@ const MenuBuilderPage = () => {
 
                             {/* Section 4: Structure & Ordering */}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-                                <FormField className="flex flex-col gap-2">
+                                {!isCollection && <FormField className="flex flex-col gap-2">
                                     <FieldLabel className="text-sm font-bold text-gray-800">Nest Under (Parent)</FieldLabel>
                                     <FieldControl as="select"
                                         value={formData.parentId}
@@ -382,34 +420,34 @@ const MenuBuilderPage = () => {
                                         ))}
                                     </FieldControl>
                                     <span className="text-xs text-gray-500">Leave as Top Level to show directly on the main header.</span>
-                                </FormField>
-                                
+                                </FormField>}
+
                                 <FormField className="flex flex-col gap-2">
                                     <FieldLabel className="text-sm font-bold text-gray-800">Display Order</FieldLabel>
                                     <div className="relative">
                                         <FieldControl
-                                            type="number" 
+                                            type="number"
                                             value={formData.order}
                                             onChange={e => setFormData({...formData, order: Number(e.target.value)})}
                                             className="border-2 border-gray-200 rounded-xl p-3 text-sm outline-none focus:border-primary focus:ring-4 focus:ring-primary-pale w-full pr-12 transition-all bg-white"
                                         />
                                     </div>
-                                    <span className="text-xs text-gray-500">Lower numbers (e.g., 0, 1) appear first from left to right.</span>
+                                    <span className="text-xs text-gray-500">Lower numbers appear first{isCollection ? " in the Collections dropdown" : " from left to right"}.</span>
                                 </FormField>
                             </div>
 
                             {/* Actions */}
                             <div className="flex justify-end gap-3 mt-2 pt-6 border-t border-gray-100">
-                                <button 
+                                <button
                                     type="button"
                                     onClick={() => setIsFormOpen(false)}
                                     className="px-6 py-2.5 text-sm font-bold text-gray-600 hover:bg-gray-100 rounded-xl transition-colors"
                                 >
                                     Cancel
                                 </button>
-                                <button 
+                                <button
                                     type="submit"
-                                    disabled={createLoading || updateLoading}
+                                    disabled={createLoading || updateLoading || (isCollection && (collectionsLoading || collectionsError || !formData.collectionId))}
                                     className="bg-primary hover:bg-primary-dark shadow-lg shadow-primary/30 text-white px-8 py-2.5 rounded-xl font-bold flex items-center gap-2 transition-all disabled:opacity-70 hover:-translate-y-0.5 active:translate-y-0"
                                 >
                                     {(createLoading || updateLoading) ? <Loader size={18} className="animate-spin" /> : <Save size={18} />}

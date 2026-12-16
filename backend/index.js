@@ -11,6 +11,7 @@ import { connectToDB } from "./config/localDb.js";
 import { initSocket } from "./config/socket.js";
 import userRouter from "./routers/user.router.js";
 import productRouter from "./routers/product.router.js";
+import productCollectionRouter from "./routers/productCollection.router.js";
 import categoryRouter from "./routers/category.router.js";
 import orderRouter from "./routers/order.router.js";
 import settingsRouter from "./routers/settings.router.js";
@@ -79,6 +80,7 @@ app.get("/", (req, res) => {
 
 app.use("/api/users", userRouter);
 app.use("/api/products", productRouter);
+app.use("/api/collections", productCollectionRouter);
 app.use("/api/categories", categoryRouter);
 app.use("/api/orders", orderRouter);
 app.use("/api/settings", settingsRouter);

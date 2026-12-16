@@ -19,17 +19,19 @@ function CatalogSearch({ value, onSearch }) {
     </form>;
 }
 
-export default function ProductListPage() {
+export default function ProductListPage({ category } = {}) {
     const [params, setParams] = useSearchParams();
     const filters = readCatalogFilters(params);
+    if (category) filters.category = [];
     const query = catalogQuery(filters, params);
+    if (category) query.category = [category._id];
     const { data, loading, refreshing, isPlaceholderData, error, refetch } = useCatalogProducts(query);
     const [mobileOpen, setMobileOpen] = useState(false);
     const resultsHeading = useRef(null);
     const view = params.get("view") === "list" ? "list" : "grid";
     const busy = loading || isPlaceholderData;
     const products = data?.products || [];
-    const facets = data?.facets || {};
+    const facets = category ? { ...data?.facets, categories: [] } : data?.facets || {};
     const count = filterCount(filters);
     const chips = filterChips(filters, facets);
     const total = data?.totalProducts || 0;
@@ -64,8 +66,8 @@ export default function ProductListPage() {
 
     return <div className="min-h-screen bg-surface pb-10">
         <div className="site-shell py-6 lg:py-8">
-            <nav aria-label="Breadcrumb" className="mb-5 flex items-center gap-2 text-xs text-gray-600"><Link to="/" className="rounded py-1 hover:text-primary-dark">Home</Link><span aria-hidden="true">/</span><span aria-current="page">All products</span></nav>
-            <header className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-gray-200 pb-6"><div><h1 className="text-3xl font-bold tracking-tight text-gray-900 lg:text-4xl">All products</h1><p className="mt-2 text-sm text-gray-600">Find medicines, personal care and everyday essentials.</p></div></header>
+            <nav aria-label="Breadcrumb" className="mb-5 flex items-center gap-2 text-xs text-gray-600"><Link to="/" className="rounded py-1 hover:text-primary-dark">Home</Link><span aria-hidden="true">/</span>{category && <><Link to="/categories" className="rounded py-1 hover:text-primary-dark">All categories</Link><span aria-hidden="true">/</span></>}<span aria-current="page">{category?.name || "All products"}</span></nav>
+            <header className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-gray-200 pb-6"><div><h1 className="text-3xl font-bold tracking-tight text-gray-900 lg:text-4xl">{category?.name || "All products"}</h1>{!category && <p className="mt-2 text-sm text-gray-600">Find medicines, personal care and everyday essentials.</p>}</div></header>
             <div className="grid items-start gap-7 lg:grid-cols-[244px_minmax(0,1fr)] xl:gap-9">
                 <aside aria-label="Product filters" className="hidden rounded-2xl border border-gray-200 bg-white p-5 lg:block">
                     {loading && !data?.facets ? <div aria-hidden="true" className="space-y-6"><Skeleton className="h-6 w-28" />{Array.from({ length: 3 }, (_, i) => <div key={i} className="space-y-4 border-t border-gray-100 pt-5"><Skeleton className="h-4 w-24" />{Array.from({ length: 4 }, (_, j) => <Skeleton key={j} className="h-7 w-full" />)}</div>)}</div> : <FilterPanel filters={filters} facets={facets} onChange={change} updating={refreshing} />}

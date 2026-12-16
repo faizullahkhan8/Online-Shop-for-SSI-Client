@@ -11,6 +11,11 @@ const AdminLayout = lazy(() => import("./Layout/AdminLayout.jsx"));
 const BaseLayout = lazy(() => import("./Layout/BaseLayout"));
 const HomePage = lazy(() => import("./Pages/HomePage"));
 const ProductListPage = lazy(() => import("./Pages/ProductListPage"));
+const CollectionPage = lazy(() => import("./Pages/CollectionPage.jsx"));
+const CollectionsPage = lazy(() => import("./Pages/Admin/CollectionsPage.jsx").then(module => ({ default: module.CollectionsPage })));
+const CollectionEditorPage = lazy(() => import("./Pages/Admin/CollectionsPage.jsx").then(module => ({ default: module.CollectionEditorPage })));
+const CategoryListPage = lazy(() => import("./Pages/CategoryListPage.jsx"));
+const CategoryPage = lazy(() => import("./Pages/CategoryPage.jsx"));
 const ProductDetailPage = lazy(() => import("./Pages/ProductDetailPage"));
 const CartPage = lazy(() => import("./Pages/CartPage"));
 const WishlistPage = lazy(() => import("./Pages/WishlistPage"));
@@ -63,6 +68,9 @@ const App = () => {
                     <Route path="/" element={<BaseLayout />}>
                         <Route index element={<HomePage />} />
                         <Route path="products" element={<ProductListPage />} />
+                        <Route path="collections/:slug" element={<CollectionPage />} />
+                        <Route path="categories" element={<CategoryListPage />} />
+                        <Route path="categories/:slug" element={<CategoryPage />} />
                         <Route path="contact-us" element={<ContactUsPage />} />
                         <Route path="about-us" element={<AboutPage />} />
                         <Route path="our-team" element={<StaffTreePage />} />
@@ -138,6 +146,9 @@ const App = () => {
                     >
                         <Route index element={<DashboardPage />} />
                         <Route path="products" element={<ProductsListPage />} />
+                        <Route path="products/collections" element={<CollectionsPage />} />
+                        <Route path="products/collections/new" element={<CollectionEditorPage />} />
+                        <Route path="products/collections/:id" element={<CollectionEditorPage />} />
                         <Route path="products/add" element={<AddProductPage />} />
                         <Route path="products/:id/edit" element={<AddProductPage />} />
                         <Route path="settings" element={<SettingsPage />} />

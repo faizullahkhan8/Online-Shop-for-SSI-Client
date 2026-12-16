@@ -14,6 +14,8 @@ import {
     ShoppingCart,
     LayoutDashboard,
     ChevronRight,
+    ChevronDown,
+    Layers,
     LogOut,
     FileText
 } from "lucide-react";
@@ -22,9 +24,35 @@ import { Link, useNavigate } from "react-router-dom";
 import { useLogoutUser } from "../../api/hooks/user.api";
 import { logout } from "../../store/slices/authSlice";
 
+export function MobileCollections({ collections = [], onNavigate }) {
+    if (!collections.length) return null;
+    return (
+        <details className="group border-t border-gray-100">
+            <summary className="flex min-h-12 cursor-pointer list-none items-center gap-3 px-3 py-2 text-sm font-semibold text-gray-700 [&::-webkit-details-marker]:hidden">
+                <span className="grid size-9 place-items-center rounded-xl bg-primary-pale text-primary-dark">
+                    <Layers size={18} aria-hidden="true" />
+                </span>
+                Collections
+                <ChevronDown size={16} aria-hidden="true" className="ml-auto text-gray-500 group-open:rotate-180" />
+            </summary>
+            <ul className="space-y-1 px-3 pb-3 pl-12">
+                {collections.map(item => (
+                    <li key={item._id}>
+                        <Link to={item.link} onClick={onNavigate}
+                            className="flex min-h-10 items-center rounded-lg px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-primary-pale hover:text-primary-dark">
+                            {item.title}
+                        </Link>
+                    </li>
+                ))}
+            </ul>
+        </details>
+    );
+}
+
 const MobileSideBar = ({
     isMenuOpen,
     setIsMenuOpen,
+    collections = [],
     isAuthenticated,
     cartCount,
     onCartClick,
@@ -178,10 +206,11 @@ const MobileSideBar = ({
                             />
                             <NavItem
                                 setIsMenuOpen={setIsMenuOpen}
-                                to="/products"
+                                to="/categories"
                                 icon={<List size={18} />}
                                 label="All Categories"
                             />
+                            <MobileCollections collections={collections} onNavigate={() => setIsMenuOpen(false)} />
                         </div>
                     </div>
 

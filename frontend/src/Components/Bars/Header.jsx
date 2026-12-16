@@ -7,15 +7,14 @@ import {
     LogOut,
     LayoutDashboard,
     ChevronDown,
-    ChevronRight,
     Package,
     ShieldCheck,
     FileText,
     Clock,
     PhoneCall,
 } from "lucide-react";
-import { useState, useRef, useEffect, useMemo } from "react";
-import { Link, useNavigate, useLocation } from "react-router-dom";
+import { useState, useEffect } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 import { useLogoutUser } from "../../api/hooks/user.api";
 import { useGetAllCategories } from "../../api/hooks/category.api";
@@ -23,6 +22,7 @@ import { useGetMenus } from "../../api/hooks/menu.api";
 import { useGetHomePage } from "../../api/hooks/homePage.api";
 import { logout } from "../../store/slices/authSlice";
 import MobileSideBar from "./MobileSideBar";
+import DesktopCatalogNav from "./DesktopCatalogNav";
 import CartDrawer from "../CartDrawer";
 import WishlistDrawer from "../WishlistDrawer";
 import OrdersDrawer from "../OrdersDrawer";
@@ -30,8 +30,6 @@ import RegisterModal from "../Auth/RegisterModal";
 import LoginModal from "../Auth/LoginModal";
 import SearchModal from "../SearchModal";
 
-/* ─── Mega Menu Data Structure ─────────────────────────────────────── */
-// (Now generated dynamically inside the Header component)
 /* ─── NavIcon (Utility Component) ─────────────────────────────────── */
 const NavIcon = ({ to, icon, label, badge, onClick }) => {
     const Component = onClick ? "button" : Link;
@@ -55,37 +53,6 @@ const NavIcon = ({ to, icon, label, badge, onClick }) => {
     );
 };
 
-/* ─── Recursive Cascading Menu Node ────────────────────────────────── */
-const RecursiveMenuNode = ({ category, onClose }) => {
-    const [isHovered, setIsHovered] = useState(false);
-    const hasSubs = category.children?.length > 0;
-
-    return (
-        <div
-            className="relative group/node"
-            onMouseEnter={() => setIsHovered(true)}
-            onMouseLeave={() => setIsHovered(false)}
-        >
-            <Link
-                to={category.path}
-                onClick={onClose}
-                className="flex items-center justify-between gap-2 px-4 py-2.5 text-left text-xs font-semibold transition-colors bg-white hover:bg-primary-pale hover:text-primary text-gray-700 w-full"
-            >
-                <span className="truncate">{category.name}</span>
-                {hasSubs && <ChevronRight size={13} className="text-gray-400 shrink-0" />}
-            </Link>
-
-            {hasSubs && isHovered && (
-                <div className="absolute top-0 left-full -mt-[1px] ml-0 min-w-[200px] bg-white border border-gray-100 shadow-xl py-1 z-50">
-                    {category.children.map(child => (
-                        <RecursiveMenuNode key={child._id || child.name} category={child} onClose={onClose} />
-                    ))}
-                </div>
-            )}
-        </div>
-    );
-};
-
 /* ─── Header ───────────────────────────────────────────────────────── */
 const Header = () => {
     const [isCartOpen, setIsCartOpen] = useState(false);
@@ -99,19 +66,14 @@ const Header = () => {
     const [userDropDownOpen, setUserDropDownOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState("");
     const [selectedCategory, setSelectedCategory] = useState("all");
-    const [activeMegaMenu, setActiveMegaMenu] = useState(null);
-    const leaveTimer = useRef(null);
     const { data: categoriesData } = useGetAllCategories();
     const { data: menuData } = useGetMenus();
     const { data: homePageData } = useGetHomePage();
-    const [dbCategories, setDbCategories] = useState([]);
-    const [megaMenuData, setMegaMenuData] = useState([]);
     const [topBarConfig, setTopBarConfig] = useState(null);
 
     const cartItems = useSelector((state) => state.cart.items || []);
     const { isAuthenticated, user } = useSelector((state) => state.auth);
     const navigate = useNavigate();
-    const location = useLocation();
     const dispatch = useDispatch();
     const { logoutUser } = useLogoutUser();
     const role = user?.role;
@@ -122,31 +84,6 @@ const Header = () => {
             if (bar) setTopBarConfig(bar.config);
         }
     }, [homePageData]);
-
-    useEffect(() => {
-        if (categoriesData?.success) {
-            setDbCategories(categoriesData.categories);
-        }
-    }, [categoriesData]);
-
-    useEffect(() => {
-        if (menuData?.success) {
-            // Deep clone the menu data so we can mutate it safely
-            let dynamicMenu = JSON.parse(JSON.stringify(menuData.menus || []));
-            // Map API fields (title/link) to component expected fields (name/path)
-            const mapMenuKeys = (nodes) => {
-                nodes.forEach(node => {
-                    node.name = node.title;
-                    node.path = node.link;
-                    node.isHighlight = node.type === "PROMOTION";
-                    if (node.children) mapMenuKeys(node.children);
-                });
-            };
-            mapMenuKeys(dynamicMenu);
-
-            setMegaMenuData(dynamicMenu);
-        }
-    }, [menuData]);
 
     // Global keyboard shortcut (Ctrl+K / Cmd+K) to open search modal
     useEffect(() => {
@@ -179,16 +116,6 @@ const Header = () => {
     };
 
     const cartCount = cartItems.reduce((acc, item) => acc + (item.quantity || 1), 0);
-
-    // Hover delay helpers — prevents flicker on mouse travel
-    const handleCatEnter = (catName) => {
-        clearTimeout(leaveTimer.current);
-        setActiveMegaMenu(catName);
-    };
-
-    const handleCatLeave = () => {
-        leaveTimer.current = setTimeout(() => setActiveMegaMenu(null), 120);
-    };
 
     return (
         <header className="bg-white z-50 shadow-sm border-b border-gray-100 sticky top-0">
@@ -359,49 +286,9 @@ const Header = () => {
                 </button>
             </div>
 
-            <MobileSideBar isMenuOpen={isMenuOpen} setIsMenuOpen={setIsMenuOpen} isAuthenticated={isAuthenticated} cartCount={cartCount} onCartClick={() => setIsCartOpen(true)} onWishlistClick={() => setIsWishlistOpen(true)} onOrdersClick={() => setIsOrdersOpen(true)} onRegisterClick={() => setIsRegisterOpen(true)} onLoginClick={() => setIsLoginOpen(true)} />
+            <MobileSideBar collections={menuData?.collections} isMenuOpen={isMenuOpen} setIsMenuOpen={setIsMenuOpen} isAuthenticated={isAuthenticated} cartCount={cartCount} onCartClick={() => setIsCartOpen(true)} onWishlistClick={() => setIsWishlistOpen(true)} onOrdersClick={() => setIsOrdersOpen(true)} onRegisterClick={() => setIsRegisterOpen(true)} onLoginClick={() => setIsLoginOpen(true)} />
 
-            {/* ── 3. MEGA NAV STRIP */}
-            <div className="hidden md:block border-t border-gray-100 bg-white relative z-40">
-                <div className="site-shell">
-                    <nav className="flex flex-wrap items-center justify-start gap-y-1">
-                        {megaMenuData.map((cat) => {
-                            const isActive = activeMegaMenu === cat.name;
-                            const hasSubs = cat.children?.length > 0;
-                            const isCurrent = location.pathname + location.search === cat.path;
-                            return (
-                                <div key={cat.name} className="relative" onMouseEnter={() => hasSubs && handleCatEnter(cat.name)} onMouseLeave={handleCatLeave}>
-                                    <Link
-                                        to={cat.path}
-                                        className={`flex items-center gap-1 px-2 lg:px-3 py-2.5 text-[12px] font-bold whitespace-nowrap transition-all border-b-2 ${cat.isHighlight
-                                            ? "text-red-500 hover:text-red-600 border-transparent"
-                                            : isActive || isCurrent
-                                                ? "text-primary border-primary"
-                                                : "text-gray-600 hover:text-primary border-transparent hover:border-primary/30"
-                                            }`}
-                                    >
-                                        {cat.name}
-                                        {hasSubs && <ChevronDown size={12} className={`transition-transform duration-200 ${isActive ? "rotate-180 text-primary" : "text-gray-400"}`} />}
-                                    </Link>
-
-                                    {/* ── Level 1 Dropdown ── */}
-                                    {hasSubs && (
-                                        <div
-                                            className={`absolute top-full left-0 mt-0 min-w-[220px] bg-white border border-gray-100 shadow-2xl py-1 z-50 transition-all duration-200 origin-top ${isActive ? "opacity-100 visible translate-y-0" : "opacity-0 invisible -translate-y-2 pointer-events-none"
-                                                }`}
-                                            onMouseLeave={() => setActiveMegaMenu(null)}
-                                        >
-                                            {cat.children.map(child => (
-                                                <RecursiveMenuNode key={child._id || child.name} category={child} onClose={() => setActiveMegaMenu(null)} />
-                                            ))}
-                                        </div>
-                                    )}
-                                </div>
-                            );
-                        })}
-                    </nav>
-                </div>
-            </div>
+            <DesktopCatalogNav collections={menuData?.collections} menus={menuData?.menus} categories={categoriesData?.categories} />
 
             <CartDrawer isOpen={isCartOpen} onClose={() => setIsCartOpen(false)} />
             <WishlistDrawer isOpen={isWishlistOpen} onClose={() => setIsWishlistOpen(false)} />
