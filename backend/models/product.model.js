@@ -11,6 +11,7 @@ const productSchema = new Schema(
         legacySlugs: { type: [String], default: undefined, select: false },
         productType: { type: String, default: "" },
         brand: { type: String, default: "" },
+        requiresPrescription: { type: Boolean },
         shortDescription: { type: String, default: "" },
         packSize: { type: String, default: "" },
         tags: [{ type: String }],

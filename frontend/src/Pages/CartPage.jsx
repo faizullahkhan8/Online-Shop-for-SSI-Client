@@ -1,3 +1,4 @@
+import { productPath, requiresProductRedirect } from "../utils/productPath";
 import {
     ArrowLeft,
     Trash2,
@@ -145,7 +146,7 @@ const CartPage = () => {
                                     {/* Item Details */}
                                     <div className={`flex-1 w-full transition-opacity ${!item.selected && "opacity-60"}`}>
                                         <div className="pr-12 sm:pr-0">
-                                            <Link to={`/product/${item._id}`} className="font-black text-gray-900 text-lg sm:text-xl mb-1 line-clamp-2 hover:text-primary transition-colors leading-tight">
+                                            <Link to={productPath(item)} reloadDocument={requiresProductRedirect(item)} className="font-black text-gray-900 text-lg sm:text-xl mb-1 line-clamp-2 hover:text-primary transition-colors leading-tight">
                                                 {item.name}
                                             </Link>
                                         </div>

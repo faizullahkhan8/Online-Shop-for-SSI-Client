@@ -1,3 +1,4 @@
+import Pagination from "../../Components/Pagination.jsx";
 import { PageLoading } from "../../Components/UI/PageLoading";
 import { QueryError } from "../../UI/QueryState";
 import { useState, useEffect } from "react";
@@ -5,7 +6,8 @@ import { useGetAllUsers } from "../../api/hooks/user.api";
 import { User } from "lucide-react";
 
 const UserListPage = () => {
-    const { data, loading: loading, error: queryError } = useGetAllUsers();
+    const [page, setPage] = useState(1);
+    const { data, loading: loading, error: queryError } = useGetAllUsers(page);
     const users = data?.users || [];
 
     if (queryError) return <QueryError />;
@@ -39,9 +41,7 @@ const UserListPage = () => {
                                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 border-b border-gray-200">
                                     Phone
                                 </th>
-                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 border-b border-gray-200">
-                                    Address
-                                </th>
+
                                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 border-b border-gray-200">
                                     Role
                                 </th>
@@ -95,9 +95,7 @@ const UserListPage = () => {
                                         <td className="px-6 py-4 text-gray-600">
                                             {u.phone || "—"}
                                         </td>
-                                        <td className="px-6 py-4 text-gray-600">
-                                            {u?.address || "—"}
-                                        </td>
+
                                         <td className="px-6 py-4">
                                             <span
                                                 className={`text-xs font-medium px-2.5 py-1 rounded border ${u.role === "admin"
@@ -115,6 +113,7 @@ const UserListPage = () => {
                     </table>
                 </div>
             </div>
+            <Pagination currentPage={page} totalPages={data?.pagination?.totalPages} onPageChange={setPage} />
         </div>
     );
 };

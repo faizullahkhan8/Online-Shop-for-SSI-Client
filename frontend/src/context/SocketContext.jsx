@@ -34,6 +34,9 @@ export const SocketProvider = ({ children }) => {
         // Connect to root namespace via proxy or direct URL
         const backendUrl =
             import.meta.env.VITE_SOCKET_URL ||
+            (import.meta.env.VITE_BACKEND_URL
+                ? new URL(import.meta.env.VITE_BACKEND_URL, window.location.origin).origin
+                : null) ||
             (window.location.hostname === "localhost" ? "http://localhost:5174" : window.location.origin);
 
         const socketInstance = io(backendUrl, {

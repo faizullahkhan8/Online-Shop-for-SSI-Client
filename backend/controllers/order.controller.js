@@ -1,3 +1,5 @@
+import { assertPrescriptionClassified, consumeCheckoutPrescription } from "../services/checkoutPrescription.js";
+import { readView, readPage, pagination } from "../utils/readRepresentation.js";
 import { postFullPayment } from "../services/paymentPosting.js";
 import { prepareBusinessRecords, recordEvent, recordMovement } from "../services/businessRecords.js";
 import { enqueueNotification } from "../services/notificationOutbox.js";
@@ -119,11 +121,14 @@ export const placeOrder = expressAsyncHandler(async (req, res, next) => {
                 orderUserId = customer._id;
             }
             const normalizedItems = [];
+            const restrictedItems = [];
             // A stable ordering also reduces contention for multi-product orders.
             for (const [lineKey, quantity] of [...quantities].sort()) {
                 const [productId, variantId] = lineKey.split(":");
                 const product = await ProductModel.findById(productId).session(session);
                 if (!product || product.isArchived) throw new ErrorResponse("Product not found", 404);
+                assertPrescriptionClassified(product);
+                if (product.requiresPrescription) restrictedItems.push({ product: productId, variantId, quantity });
                 const activeVariants = product.variants.filter(variant => variant.active !== false);
                 if (product.variants.length && !activeVariants.length) throw new ErrorResponse("Product variants are unavailable", 400);
                 const selectedVariant = variantId ? product.variants.id(variantId) : null;
@@ -159,6 +164,8 @@ export const placeOrder = expressAsyncHandler(async (req, res, next) => {
             const candidate = new OrderModel({ ...identity, businessMigrationVersion: 1, pricingVersion: "unit-rounded-v1", userId: orderUserId, items: normalizedItems,
                 ...charges, recipient, payment: { method, ispaid: isAdmin ? (payment.ispaid ?? false) : false },
                 status, grandTotal, originalGrandTotal: grandTotal });
+            if (isAdmin && restrictedItems.length && !userId) throw new ErrorResponse("Select the customer whose prescription was approved.", 409);
+            candidate.prescriptionId = await consumeCheckoutPrescription(session, orderUserId, restrictedItems, candidate._id);
             candidate.history.push({ action: "placed", actor: req.user._id, at: new Date(), to: status });
             if (candidate.payment.ispaid) {
                 postFullPayment(candidate, req.user, payment.reference);
@@ -203,10 +210,51 @@ export const placeOrder = expressAsyncHandler(async (req, res, next) => {
     return res.status(201).json({ success: true, message: "Order placed successfully", order });
 });
 
+const customerOrderFields = "createdAt status grandTotal returnSummary items._id items.product items.name items.title items.image items.quantity items.status items.variantName";
+const adminOrderFields = "createdAt status grandTotal returnSummary isViewed recipient.name recipient.city shippingMethod payment.method payment.ispaid";
+const orderDetailFields = "createdAt updatedAt status grandTotal originalGrandTotal currency payment recipient shippingMethod shippingFee taxAmount isViewed cancellationReason refunds refundDue history items returnSummary returns returnRequests userId";
+
+async function orderSummaries(Order, filter, query, admin) {
+    const page = readPage(query);
+    const [orders, total] = await Promise.all([
+        Order.find(filter).select(admin ? adminOrderFields : customerOrderFields)
+            .sort({ createdAt: -1, _id: -1 }).skip(page.skip).limit(page.limit).lean(),
+        Order.countDocuments(filter),
+    ]);
+    if (!admin) {
+        const ids = [...new Set(orders.flatMap(order => (order.items || []).map(item => item.product).filter(Boolean).map(String)))];
+        const catalog = ids.length ? await getLocalProductModel().find({ _id: { $in: ids } })
+            .select("name slug image images.url images.filePath isArchived").lean() : [];
+        const byId = new Map(catalog.map(product => [String(product._id), product]));
+        for (const order of orders) {
+            for (const item of order.items || []) {
+                if (!item.product) continue;
+                const product = byId.get(String(item.product));
+                item.name ||= item.title || product?.name;
+                item.image ||= product?.image || product?.images?.[0]?.url || product?.images?.[0]?.filePath;
+                item.product = { _id: item.product, ...(product?.slug && !product.isArchived && { slug: product.slug }) };
+            }
+        }
+    }
+    return { success: true, orders, pagination: pagination(page, total) };
+}
+
 export const getAllOrder = expressAsyncHandler(async (req, res, next) => {
     const OrderModel = getLocalOrderModel();
 
     if (!OrderModel) return next(new ErrorResponse("Model not found!", 400));
+
+    const view = readView(req.query, ["summary"]);
+    if (view) {
+        const filter = { isDeleted: false };
+        const status = req.query.status;
+        if (status !== undefined && status !== "") {
+            if (!["pending", "shipped", "delivered", "cancelled"].includes(status)) return next(new ErrorResponse("Invalid order status", 400));
+            filter.status = status;
+        }
+        res.set("Cache-Control", "private, no-store");
+        return res.json(await orderSummaries(OrderModel, filter, req.query, true));
+    }
 
     const allOrders = await OrderModel.find({ isDeleted: false })
         .populate("userId", "name email phone")
@@ -223,6 +271,11 @@ export const getUserOrders = expressAsyncHandler(async (req, res, next) => {
     const OrderModel = getLocalOrderModel();
 
     if (!OrderModel) return next(new ErrorResponse("Model not found!", 400));
+
+    if (readView(req.query, ["summary"])) {
+        res.set("Cache-Control", "private, no-store");
+        return res.json(await orderSummaries(OrderModel, { userId: req.user._id, isDeleted: false }, req.query, false));
+    }
 
     const orders = await OrderModel.find({
         userId: req.user._id,
@@ -244,20 +297,24 @@ export const getOrderById = expressAsyncHandler(async (req, res, next) => {
 
     if (!OrderModel) return next(new ErrorResponse("Model not found!", 400));
 
-    const order = await OrderModel.findOne({
+    const view = readView(req.query, ["detail"]);
+    const detail = OrderModel.findOne({
         _id: req.params.id,
         isDeleted: false,
         ...(req.user.role === "admin" ? {} : { userId: req.user._id }),
-    })
-        .populate({
-            path: "items.product",
-            model: "Product",
-        })
-        .populate("userId");
-
+    });
+    if (view) {
+        detail.select(orderDetailFields)
+            .populate("items.product", "name slug image images.url images.filePath")
+            .populate("userId", "name email phone");
+        res.set("Cache-Control", "private, no-store");
+    } else {
+        detail.populate({ path: "items.product", model: "Product" }).populate("userId");
+    }
+    const order = await detail;
     if (!order) return next(new ErrorResponse("Order not found", 404));
 
-    if (req.user?.role === "admin" && !order.isViewed) {
+    if (!view && req.user?.role === "admin" && !order.isViewed) {
         order.isViewed = true;
         await order.save({ validateModifiedOnly: true });
 
@@ -305,18 +362,33 @@ export const getDashboardStats = expressAsyncHandler(async (req, res, next) => {
     const duration = end.getTime() - start.getTime() + 1;
     const previousStart = new Date(start.getTime() - duration);
     const previousEnd = new Date(start.getTime() - 1);
-    const orders = await OrderModel.find(dateFilter).select("grandTotal status payment").lean();
-    const previousOrders = await OrderModel.find({ isDeleted: false,
-        createdAt: { $gte: previousStart, $lte: previousEnd } }).select("grandTotal status payment").lean();
-    const collectedRevenue = list => list.reduce((total, order) =>
-        total + (order.payment?.ispaid && order.status !== "cancelled" ? (order.grandTotal || 0) : 0), 0);
-    const totalSales = collectedRevenue(orders);
-    const totalOrders = orders.length;
-    const validOrders = orders.filter(order => order.status !== "cancelled");
-    const averageOrderValue = validOrders.length ? validOrders.reduce((sum, order) => sum + (order.grandTotal || 0), 0) / validOrders.length : 0;
-    const percentageChange = (current, previous) => previous === 0 ? null : Math.round((current - previous) / previous * 1000) / 10;
-    const trends = { revenue: percentageChange(totalSales, collectedRevenue(previousOrders)),
-        orders: percentageChange(totalOrders, previousOrders.length) };
+    const aggregateTotals = async match => {
+        const [summary] = await OrderModel.aggregate([
+            { $match: match },
+            { $group: {
+                _id: null,
+                orders: { $sum: 1 },
+                paidSales: { $sum: { $cond: [
+                    { $and: [{ $eq: ["$payment.ispaid", true] }, { $ne: ["$status", "cancelled"] }] },
+                    { $ifNull: ["$grandTotal", 0] }, 0,
+                ] } },
+                average: { $avg: { $cond: [
+                    { $ne: ["$status", "cancelled"] }, { $ifNull: ["$grandTotal", 0] }, null,
+                ] } },
+            } },
+        ]);
+        return summary || { orders: 0, paidSales: 0, average: 0 };
+    };
+    const [current, previous] = await Promise.all([
+        aggregateTotals(dateFilter),
+        aggregateTotals({ isDeleted: false, createdAt: { $gte: previousStart, $lte: previousEnd } }),
+    ]);
+    const totalSales = current.paidSales;
+    const totalOrders = current.orders;
+    const averageOrderValue = current.average || 0;
+    const percentageChange = (now, before) => before === 0 ? null : Math.round((now - before) / before * 1000) / 10;
+    const trends = { revenue: percentageChange(totalSales, previous.paidSales),
+        orders: percentageChange(totalOrders, previous.orders) };
     const totalProducts = await ProductModel.countDocuments();
     const totalUsers = await UserModel.countDocuments();
     const dailySalesFilter = { ...dateFilter, "payment.ispaid": true, status: { $ne: "cancelled" } };

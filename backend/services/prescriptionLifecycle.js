@@ -11,10 +11,18 @@ export async function changePrescription(id, actor, data) {
         const prescription = await Model.findOne({ _id: id, isArchived: { $ne: true } }).session(session);
         if (!prescription) throw new ErrorResponse("Prescription not found", 404);
         const from = prescription.status;
+        const linked = prescription.checkoutItems.length > 0;
         if (data.expectedStatus !== undefined && data.expectedStatus !== from) throw new ErrorResponse("Prescription changed. Refresh before deciding", 409);
         if (from === data.status) return { prescription, changed: false };
         if (!["pending", "processing", "completed", "rejected"].includes(data.status)) throw new ErrorResponse("Invalid status", 400);
         const reopen = ["completed", "rejected"].includes(from) && data.status === "pending" && data.action === "reopen";
+        if (linked && reopen) throw new ErrorResponse("Archive this decision and request a new prescription to review it again.", 409);
+        if (linked && data.status === "completed") {
+            if (data.action !== "approve_checkout" || !prescription.isViewed) throw new ErrorResponse("Open the document before approving these checkout items.", 409);
+            prescription.approvedAt = new Date();
+            prescription.approvedBy = actor._id;
+        }
+        if (linked && data.status === "rejected") prescription.checkoutActive = false;
         if (reopen && (typeof data.reason !== "string" || !data.reason.trim())) throw new ErrorResponse("A reopening reason is required", 400);
         if (!reopen && !({ pending: ["processing", "rejected"], processing: ["completed", "rejected"] }[from] || []).includes(data.status)) throw new ErrorResponse("Invalid prescription transition. Terminal decisions require explicit reopening", 409);
         const reason = typeof data.reason === "string" ? data.reason.trim().slice(0, 1000) : "";

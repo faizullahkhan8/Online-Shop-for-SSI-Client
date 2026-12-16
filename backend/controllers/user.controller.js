@@ -1,3 +1,5 @@
+import { readView, readPage, pagination } from "../utils/readRepresentation.js";
+import { searchCatalog } from "../services/catalogSearch.js";
 import { safeError } from "../utils/safeLog.js";
 import asyncHandler from "express-async-handler";
 import {
@@ -249,6 +251,25 @@ export const getAllUsers = asyncHandler(async (req, res, next) => {
     if (!UserModel)
         return next(new ErrorResponse("User model not initiated.", 404));
 
+    const view = readView(req.query, ["summary", "picker"]);
+    if (view) {
+        const page = readPage(req.query);
+        const search = req.query.search;
+        if (search !== undefined && (typeof search !== "string" || search.length > 120 || /\p{Cc}/u.test(search))) {
+            return next(new ErrorResponse("Invalid customer search", 400));
+        }
+        const term = search?.trim();
+        const escaped = term?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const filter = escaped ? { $or: ["name", "email"].map(field => ({ [field]: { $regex: escaped, $options: "i" } })) } : {};
+        const fields = view === "picker" ? "name email" : "name email phone role";
+        const [users, total] = await Promise.all([
+            UserModel.find(filter).select(fields).sort({ name: 1, _id: 1 })
+                .skip(page.skip).limit(page.limit).lean(),
+            UserModel.countDocuments(filter),
+        ]);
+        res.set("Cache-Control", "private, no-store");
+        return res.json({ success: true, users, pagination: pagination(page, total) });
+    }
     const users = await UserModel.find({}).select("-password");
 
     return res
@@ -282,6 +303,20 @@ export const getWishlist = asyncHandler(async (req, res, next) => {
 
     if (!WishlistModel)
         return next(new ErrorResponse("Wishlist model not initiated.", 404));
+
+    if (readView(req.query, ["summary"])) {
+        const saved = await WishlistModel.findOne({ userId: req.user._id }).select("items.product").lean();
+        const ids = [...new Set((saved?.items || []).map(item => String(item.product || ""))
+            .filter(id => /^[a-f0-9]{24}$/i.test(id)))];
+        const found = new Map();
+        for (let i = 0; i < ids.length; i += 100) {
+            const chunk = ids.slice(i, i + 100);
+            const { products } = await searchCatalog({ view: "cards", limit: String(chunk.length) }, { productIds: chunk });
+            products.forEach(product => found.set(String(product._id), product));
+        }
+        res.set("Cache-Control", "private, no-store");
+        return res.json({ success: true, wishlist: ids.flatMap(id => found.has(id) ? [found.get(id)] : []) });
+    }
 
     const wishlistDoc = await WishlistModel.findOne({
         userId: req.user._id,

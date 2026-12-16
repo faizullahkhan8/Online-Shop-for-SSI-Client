@@ -1,3 +1,4 @@
+import Pagination from "../../Components/Pagination.jsx";
 import { PageLoading } from "../../Components/UI/PageLoading";
 import { QueryError } from "../../UI/QueryState";
 import { useState, useEffect } from "react";
@@ -10,8 +11,9 @@ import { useQueryClient } from "@tanstack/react-query";
 
 const OrdersList = () => {
     const queryClient = useQueryClient();
+    const [page, setPage] = useState(1);
     const [orders, setOrders] = useState([]);
-    const { data, loading: loading, error: queryError } = useGetAllOrder();
+    const { data, loading: loading, error: queryError } = useGetAllOrder({ page });
     const { markOrderViewed } = useMarkOrderViewed();
     const { socket } = useSocket();
 
@@ -88,7 +90,7 @@ const OrdersList = () => {
                                 Total
                             </th>
                             <th className="px-4 py-3.5 text-left text-xs font-semibold text-gray-700 border-b border-gray-200 min-w-[200px]">
-                                Shipping Address
+                                Delivery city
                             </th>
                             <th className="px-4 py-3.5 text-left text-xs font-semibold text-gray-700 border-b border-gray-200 whitespace-nowrap">
                                 Shipping
@@ -129,9 +131,6 @@ const OrdersList = () => {
                                             {order.recipient?.name ||
                                                 "Anonymous"}
                                         </p>
-                                        <p className="text-xs text-gray-500 mt-0.5">
-                                            {order.recipient?.phone}
-                                        </p>
                                     </td>
                                     <td className="px-4 py-3.5 text-right">
                                         <span className="text-sm font-semibold text-gray-900 whitespace-nowrap tabular-nums">
@@ -140,14 +139,8 @@ const OrdersList = () => {
                                         </span>
                                     </td>
                                     <td className="px-4 py-3.5">
-                                        <p className="text-sm text-gray-700 truncate max-w-[200px]">
-                                            {order.recipient?.street}
-                                        </p>
                                         <p className="text-xs text-gray-500 mt-0.5">
                                             {order.recipient?.city}
-                                            {order.recipient?.postalCode
-                                                ? `, ${order.recipient?.postalCode}`
-                                                : ""}
                                         </p>
                                     </td>
                                     <td className="px-4 py-3.5">
@@ -256,7 +249,8 @@ const TableEmptyState = () => (
                         Orders will appear here once customers place them
                     </p>
                 </div>
-            </div>
+                <Pagination currentPage={page} totalPages={data?.pagination?.totalPages} onPageChange={setPage} />
+        </div>
         </td>
     </tr>
 );

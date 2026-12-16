@@ -1,3 +1,5 @@
+import { checkoutPrescriptionStatus, prescriptionSignature, restrictedCheckoutItems } from "../services/checkoutPrescription.js";
+import { readView, readPage, pagination } from "../utils/readRepresentation.js";
 import { prepareBusinessRecords, recordEvent } from "../services/businessRecords.js";
 import { enqueueNotification } from "../services/notificationOutbox.js";
 import { changePrescription } from "../services/prescriptionLifecycle.js";
@@ -18,10 +20,10 @@ export const getUnreadPrescriptionsCount = expressAsyncHandler(async (req, res, 
 export const markPrescriptionViewed = expressAsyncHandler(async (req, res, next) => {
     const PrescriptionModel = getLocalPrescriptionModel();
     if (!PrescriptionModel) return next(new ErrorResponse("Prescription model not found", 500));
-    
+
     const prescription = await PrescriptionModel.findById(req.params.id);
     if (!prescription) return next(new ErrorResponse("Prescription not found", 404));
-    
+
     prescription.isViewed = true;
     await prescription.save({ validateModifiedOnly: true });
 
@@ -30,7 +32,7 @@ export const markPrescriptionViewed = expressAsyncHandler(async (req, res, next)
     } catch (socketErr) {
         safeError("[Socket.io] Failed to emit prescription view update:", socketErr);
     }
-    
+
     res.status(200).json({ success: true, message: "Marked as viewed" });
 });
 
@@ -92,9 +94,37 @@ export const uploadPrescription = expressAsyncHandler(async (req, res, next) => 
 // @desc    Get all prescriptions (Admin)
 // @route   GET /api/prescriptions
 // @access  Private/Admin
+const prescriptionSummary = "name status isViewed createdAt updatedAt consumedOrder checkoutItems.product checkoutItems.variantId checkoutItems.name checkoutItems.variantName checkoutItems.quantity";
+const prescriptionDetail = "name phone status isViewed createdAt updatedAt consumedOrder checkoutItems image address notes userId";
+
+async function prescriptionPage(Model, filter, req) {
+    const page = readPage(req.query);
+    const [prescriptions, total] = await Promise.all([
+        Model.find(filter).select(prescriptionSummary).sort({ createdAt: -1, _id: -1 })
+            .skip(page.skip).limit(page.limit).lean(),
+        Model.countDocuments(filter),
+    ]);
+    return { success: true, prescriptions, pagination: pagination(page, total) };
+}
+
+export const getPrescriptionDetail = expressAsyncHandler(async (req, res, next) => {
+    const Model = getLocalPrescriptionModel();
+    const filter = { _id: req.params.id, isArchived: { $ne: true } };
+    if (req.user.role !== "admin") filter.userId = req.user._id;
+    const prescription = await Model.findOne(filter).select(prescriptionDetail)
+        .populate("userId", "name email phone").lean();
+    if (!prescription) return next(new ErrorResponse("Prescription not found", 404));
+    res.set("Cache-Control", "private, no-store").json({ success: true, prescription });
+});
+
 export const getAllPrescriptions = expressAsyncHandler(async (req, res, next) => {
     const PrescriptionModel = getLocalPrescriptionModel();
     if (!PrescriptionModel) return next(new ErrorResponse("Prescription model not found", 500));
+
+    if (readView(req.query, ["summary"])) {
+        res.set("Cache-Control", "private, no-store");
+        return res.json(await prescriptionPage(PrescriptionModel, { isArchived: { $ne: true } }, req));
+    }
 
     const prescriptions = await PrescriptionModel.find({ isArchived: { $ne: true } })
         .populate("userId", "name email")
@@ -112,6 +142,11 @@ export const getAllPrescriptions = expressAsyncHandler(async (req, res, next) =>
 export const getUserPrescriptions = expressAsyncHandler(async (req, res, next) => {
     const PrescriptionModel = getLocalPrescriptionModel();
     if (!PrescriptionModel) return next(new ErrorResponse("Prescription model not found", 500));
+
+    if (readView(req.query, ["summary"])) {
+        res.set("Cache-Control", "private, no-store");
+        return res.json(await prescriptionPage(PrescriptionModel, { userId: req.user._id, isArchived: { $ne: true } }, req));
+    }
 
     const prescriptions = await PrescriptionModel.find({ userId: req.user._id, isArchived: { $ne: true } })
         .sort({ createdAt: -1 });
@@ -147,10 +182,63 @@ export const deletePrescription = expressAsyncHandler(async (req, res, next) => 
     }
 
     prescription.isArchived = true;
+    if (prescription.checkoutItems?.length) prescription.checkoutActive = false;
     await prescription.save();
 
     res.status(200).json({
         success: true,
         message: "Prescription deleted successfully",
     });
+});
+
+export const getCheckoutPrescriptionStatus = expressAsyncHandler(async (req, res) => {
+    const items = await restrictedCheckoutItems(req.body.items);
+    const userId = req.user.role === "admin" && req.body.userId ? req.body.userId : req.user._id;
+    if (!/^[a-f0-9]{24}$/i.test(String(userId))) throw new ErrorResponse("Invalid customer ID", 400);
+    const status = await checkoutPrescriptionStatus(userId, items);
+    res.set("Cache-Control", "no-store").json({ status, items });
+});
+
+export const uploadCheckoutPrescription = expressAsyncHandler(async (req, res) => {
+    if (!req.file) throw new ErrorResponse("Prescription image is required", 400);
+    let submitted;
+    try { submitted = JSON.parse(req.body.items); }
+    catch { throw new ErrorResponse("Invalid checkout items", 400); }
+    const items = await restrictedCheckoutItems(submitted);
+    if (!items.length) throw new ErrorResponse("No selected items require a prescription", 400);
+    const Model = getLocalPrescriptionModel();
+    const user = req.user;
+    await Model.init();
+    await prepareBusinessRecords();
+    const prescription = new Model({
+        userId: user._id, name: user.name, phone: user.phone, checkoutItems: items,
+        checkoutSignature: prescriptionSignature(items), checkoutActive: true, privateImage: req.file.buffer,
+    });
+    try {
+        await Model.db.transaction(async session => {
+            await prescription.save({ session });
+            const key = `prescription:${prescription._id}:created`;
+            await recordEvent(session, { key, aggregate: "prescription", recordId: prescription._id, action: "checkout_uploaded", actor: user._id });
+            await enqueueNotification(session, { key, sourceType: "prescription", sourceId: prescription._id,
+                eventName: "PRESCRIPTION_UPLOADED", phone: user.phone, userId: user._id, payload: { name: user.name, status: "pending" } });
+        });
+    } catch (error) {
+        if (error.code === 11000) throw new ErrorResponse("A prescription already exists for these items. Check its status in checkout.", 409);
+        throw error;
+    }
+    try { emitNewPrescription({ _id: prescription._id, name: user.name }); }
+    catch (error) { safeError("Prescription notification failed", error); }
+    res.set("Cache-Control", "no-store").status(201).json({ success: true, status: "pending", items });
+});
+
+export const getCheckoutPrescriptionImage = expressAsyncHandler(async (req, res) => {
+    if (!/^[a-f0-9]{24}$/i.test(req.params.id)) throw new ErrorResponse("Prescription not found", 404);
+    const Model = getLocalPrescriptionModel();
+    const filter = { _id: req.params.id, isArchived: { $ne: true }, "checkoutItems.0": { $exists: true } };
+    const prescription = await Model.findOne(filter).select("+privateImage");
+    if (!prescription?.privateImage) throw new ErrorResponse("Prescription document not found", 404);
+    const result = await Model.updateOne(filter, { $set: { isViewed: true } });
+    if (!result.matchedCount) throw new ErrorResponse("Prescription document not found", 404);
+    res.set({ "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" })
+        .type("image/webp").send(prescription.privateImage);
 });

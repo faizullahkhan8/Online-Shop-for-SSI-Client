@@ -1,3 +1,5 @@
+import { productPath, requiresProductRedirect } from "../utils/productPath";
+import Pagination from "../Components/Pagination.jsx";
 import { PageLoading } from "../Components/UI/PageLoading";
 import { QueryError } from "../UI/QueryState";
 import { useEffect, useState } from "react";
@@ -16,7 +18,8 @@ import { useCancelOrder } from "../api/hooks/orders.api.js";
 import { getImageUrl } from "../utils/imageHelper";
 
 const OrdersPage = () => {
-    const { data, loading: loading, error: queryError } = useGetUserOrders();
+    const [page, setPage] = useState(1);
+    const { data, loading: loading, error: queryError } = useGetUserOrders({ page });
     const orders = data?.orders || [];
 
     const getStatusStyles = (status) => {
@@ -166,7 +169,8 @@ const OrdersPage = () => {
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                     {order.items.map((item, idx) => (
                                         <Link
-                                            to={`/product/${item.product?._id}`}
+                                            to={productPath(item.product)}
+                                            reloadDocument={requiresProductRedirect(item.product)}
                                             key={idx}
                                             className="flex gap-4 items-center bg-gray-50 p-3 rounded-2xl border border-gray-100 hover:border-primary-light hover:bg-white transition-all"
                                         >
@@ -208,6 +212,7 @@ const OrdersPage = () => {
                     </div>
                 )}
             </div>
+            <Pagination currentPage={page} totalPages={data?.pagination?.totalPages} onPageChange={setPage} />
         </div>
     );
 };

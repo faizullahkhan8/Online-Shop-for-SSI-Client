@@ -21,6 +21,9 @@ export const createProduct = expressAsyncHandler(async (req, res, next) => {
         return next(new ErrorResponse("Product model not found", 500));
 
     const data = JSON.parse(req.body.data);
+    if (data.requiresPrescription !== undefined && typeof data.requiresPrescription !== "boolean") {
+        throw new ErrorResponse("Choose whether a prescription is required", 400);
+    }
     const { name, slug, productType, vendor, price, minPrice, maxPrice, description, details, badges, category, stock, lowStock, hasVariants, variants } = data;
 
     if (typeof name !== "string" || !name.trim() || !category || [price, stock, lowStock].some(value => value === undefined || value === null || value === ""))
@@ -45,6 +48,7 @@ export const createProduct = expressAsyncHandler(async (req, res, next) => {
         name,
         slug: finalSlug,
         productType,
+        requiresPrescription: data.requiresPrescription,
         vendor,
         price,
         minPrice,
@@ -101,7 +105,7 @@ export const getProductForEdit = expressAsyncHandler(async (req, res, next) => {
     const Product = getLocalProductModel();
     if (!Product) return next(new ErrorResponse("Product model not found", 500));
     const product = await Product.findOne({ _id: id, isArchived: { $ne: true } })
-        .select("_id revision name slug productType vendor price minPrice maxPrice description details category stock lowStock hasVariants variants badges image imagekitFileId images")
+        .select("_id revision name slug productType requiresPrescription vendor price minPrice maxPrice description details category stock lowStock hasVariants variants badges image imagekitFileId images")
         .lean();
     if (!product) return next(new ErrorResponse("Product not found or archived. Restore archived products before editing.", 404));
     return res.json({ success: true, product });
@@ -187,7 +191,7 @@ export const updateProduct = expressAsyncHandler(async (req, res, next) => {
     }
 
     if (!updateData || typeof updateData !== "object" || Array.isArray(updateData)) return next(new ErrorResponse("Invalid product data format", 400));
-    const editable = ["variants", "hasVariants", "name", "slug", "productType", "vendor", "price", "minPrice", "maxPrice", "description", "details", "badges", "category", "stock", "lowStock", "images", "image", "imagekitFileId"];
+    const editable = ["variants", "hasVariants", "name", "slug", "productType", "requiresPrescription", "vendor", "price", "minPrice", "maxPrice", "description", "details", "badges", "category", "stock", "lowStock", "images", "image", "imagekitFileId"];
     updateData = Object.fromEntries(Object.entries(updateData).filter(([key]) => editable.includes(key)));
     if (updateData.images !== undefined && !Array.isArray(updateData.images)) return next(new ErrorResponse("Images must be an array", 400));
     if (req.uploadedImages && req.uploadedImages.length > 0) {

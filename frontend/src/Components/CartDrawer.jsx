@@ -1,3 +1,4 @@
+import { productPath, requiresProductRedirect } from "../utils/productPath";
 import AnimatedDrawer from "./AnimatedDrawer";
 import { X, ShoppingCart, Trash2, Plus, Minus } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
@@ -98,7 +99,7 @@ const CartDrawer = ({ isOpen, onClose }) => {
                                         )}
                                     </div>
                                     <div className="flex-1 flex flex-col justify-between">
-                                        <Link to={`/product/${item._id}`} onClick={onClose} className="text-sm font-bold text-gray-900 line-clamp-2 leading-snug hover:text-primary transition-colors">
+                                        <Link to={productPath(item)} reloadDocument={requiresProductRedirect(item)} onClick={onClose} className="text-sm font-bold text-gray-900 line-clamp-2 leading-snug hover:text-primary transition-colors">
                                             {item.name}
                                         </Link>
                                         {item.variantName && <span className="text-[11px] font-bold text-primary">{item.variantName}</span>}

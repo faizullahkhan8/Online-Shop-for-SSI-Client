@@ -34,7 +34,7 @@ export const getSettings = expressAsyncHandler(async (req, res, next) => {
     const SettingsModel = getLocalSettingsModel();
     if (!SettingsModel) return next(new ErrorResponse("Model not found!", 400));
 
-    let settings = await SettingsModel.findOne();
+    let settings = await SettingsModel.findOne().select("taxAmount shippingFee shippingMethod advancedShipping paymentMethods");
     if (!settings) {
         settings = new SettingsModel({
             taxAmount: 0,
@@ -97,7 +97,7 @@ export const updateSettings = expressAsyncHandler(async (req, res, next) => {
         if (taxAmount !== undefined) settings.taxAmount = Number(taxAmount);
         if (shippingFee !== undefined) settings.shippingFee = Number(shippingFee);
         settings.shippingMethod = shippingMethod || settings.shippingMethod;
-        
+
         if (paymentMethods !== undefined) {
             settings.paymentMethods = paymentMethods;
         }

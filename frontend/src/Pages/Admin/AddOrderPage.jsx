@@ -1,7 +1,8 @@
 import { PageLoading } from "../../Components/UI/PageLoading";
 import { savedRecipient } from "../../utils/location.js";
 import { FormField, FieldLabel } from "../../UI/FormField";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { useDebouncedSearch } from "../../hooks/useCatalogSearch";
 import {
     Plus,
     Trash2,
@@ -18,18 +19,28 @@ import Input from "../../UI/Input.jsx";
 import Select from "../../UI/Select.jsx";
 import { useGetAllProducts } from "../../api/hooks/product.api.js";
 import { usePlaceOrder } from "../../api/hooks/orders.api.js";
-import { useGetAllUsers } from "../../api/hooks/user.api.js";
+import { useGetAllUsers, useGetUser } from "../../api/hooks/user.api.js";
 import { useNavigate } from "react-router-dom";
 
 const AddOrderPage = () => {
     const [productSearch, setProductSearch] = useState("");
     const [productPage, setProductPage] = useState(1);
     const [selectedCatalog, setSelectedCatalog] = useState({});
-    const { data: productsData, loading: productsLoading, error: productsError } = useGetAllProducts({ page: productPage, limit: 25, search: productSearch });
+    const { data: productsData, loading: productsLoading, error: productsError } = useGetAllProducts({ page: productPage, limit: 25, search: productSearch, view: "order-picker" });
     const products = [...new Map([...Object.values(selectedCatalog), ...(productsData?.products || [])].map(p => [p._id, p])).values()];
     const { placeOrder, loading: orderLoading } = usePlaceOrder();
-    const { data: usersData, loading: usersLoading, error: usersError } = useGetAllUsers();
-    const users = usersData?.users || [];
+    const [customerText, setCustomerText] = useState("");
+    const [customerSearch, setCustomerSearch] = useState("");
+    const [customerPage, setCustomerPage] = useState(1);
+    const [selectedCustomer, setSelectedCustomer] = useState(null);
+    const [customerLoading, setCustomerLoading] = useState(false);
+    const [customerError, setCustomerError] = useState("");
+    const customerRequest = useRef(0);
+    const { getUser } = useGetUser();
+    useDebouncedSearch(customerText, customerSearch, setCustomerSearch);
+    const { data: usersData, loading: usersLoading, error: usersError } = useGetAllUsers(customerPage, "picker", customerSearch);
+    const users = [...new Map([selectedCustomer, ...(usersData?.users || [])]
+        .filter(Boolean).map(account => [account._id, account])).values()];
     const navigate = useNavigate();
     const [orderData, setOrderData] = useState({
         userId: "",
@@ -134,6 +145,7 @@ const AddOrderPage = () => {
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        if (customerLoading) return;
         const finalItems = orderData.items.map((item) => ({
             ...item,
             totalAmount:
@@ -151,16 +163,30 @@ const AddOrderPage = () => {
     };
 
 
-    const handleUserSelect = (value) => {
-        const selectedUser = users.find((u) => u._id === value);
-        setOrderData((prev) => ({
-            ...prev,
-            userId: value,
-            recipient: savedRecipient(selectedUser),
-        }));
+    const handleUserSelect = async value => {
+        const request = ++customerRequest.current;
+        setCustomerError("");
+        setSelectedCustomer(users.find(account => account._id === value) || null);
+        setOrderData(previous => ({ ...previous, userId: value, recipient: savedRecipient(null) }));
+        if (!value) {
+            setCustomerLoading(false);
+            return;
+        }
+        setCustomerLoading(true);
+        try {
+            const result = await getUser({ userId: value });
+            if (request !== customerRequest.current) return;
+            const customer = result?.user;
+            if (!customer) throw new Error("Customer details unavailable");
+            setOrderData(previous => ({ ...previous, recipient: savedRecipient(customer) }));
+        } catch {
+            if (request === customerRequest.current) setCustomerError("Could not load saved address. Enter it below.");
+        } finally {
+            if (request === customerRequest.current) setCustomerLoading(false);
+        }
     };
 
-    if ((productsLoading && !productsData) || (usersLoading && !usersData)) return <PageLoading variant="form" />;
+    if (productsLoading && !productsData) return <PageLoading variant="form" />;
 
     return (
         <form onSubmit={handleSubmit} className="space-y-6">
@@ -336,8 +362,11 @@ const AddOrderPage = () => {
                                 <User size={16} className="text-primary" />
                                 Customer
                             </h3>
+                            <input type="search" aria-label="Search customers by name or email" value={customerText} maxLength={120}
+                                onChange={event => { setCustomerText(event.target.value); setCustomerPage(1); }}
+                                className="min-h-11 w-full rounded-lg border border-gray-300 px-3 text-sm" placeholder="Search customers" />
                             <Select
-                                disabled={usersLoading}
+                                disabled={usersLoading || customerLoading}
                                 options={users?.map((u) => ({
                                     label: `${u.name} (${u.email})`,
                                     value: u._id,
@@ -347,6 +376,14 @@ const AddOrderPage = () => {
                                 onChange={handleUserSelect}
                                 className="w-full max-w-none"
                             />
+                            <div className="flex justify-between text-sm">
+                                <button type="button" disabled={usersLoading || customerPage <= 1}
+                                    onClick={() => setCustomerPage(page => page - 1)} className="min-h-11 text-primary-dark disabled:opacity-40">Previous</button>
+                                <button type="button" disabled={usersLoading || customerPage >= (usersData?.pagination?.totalPages || 1)}
+                                    onClick={() => setCustomerPage(page => page + 1)} className="min-h-11 text-primary-dark disabled:opacity-40">Next customers</button>
+                            </div>
+                            {customerLoading && <p role="status">Loading saved address...</p>}
+                            {customerError && <p role="alert">{customerError}</p>}
                         </section>
 
                         {/* Shipping Address Section */}

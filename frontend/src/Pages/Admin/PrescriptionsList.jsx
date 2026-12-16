@@ -1,6 +1,8 @@
+import Pagination from "../../Components/Pagination.jsx";
+import { fetchCheckoutPrescriptionImage, fetchPrescriptionDetail } from "../../api/hooks/prescription.api.js";
 import { PageLoading } from "../../Components/UI/PageLoading";
 import { QueryError } from "../../UI/QueryState";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "react-toastify";
 import {
     useGetAllPrescriptions,
@@ -8,12 +10,14 @@ import {
     useDeletePrescription,
     useMarkPrescriptionViewed
 } from "../../api/hooks/prescription.api.js";
-import { Eye, Trash2, X, Check, Loader, Printer, Download, MapPin } from "lucide-react";
+import { Eye, Trash2, X, Check, Loader, Printer, Download } from "lucide-react";
 import { useSocket, SOCKET_EVENTS } from "../../context/SocketContext";
 import { useQueryClient } from "@tanstack/react-query";
 
 const PrescriptionsList = () => {
-    const { data: prescriptionsData, loading: loading, error: queryError } = useGetAllPrescriptions();
+    const [page, setPage] = useState(1);
+    const [openedPrescription, setOpenedPrescription] = useState(null);
+    const { data: prescriptionsData, loading: loading, error: queryError } = useGetAllPrescriptions(page);
     const { updatePrescriptionStatus } = useUpdatePrescriptionStatus();
     const { deletePrescription } = useDeletePrescription();
     const { socket } = useSocket();
@@ -25,10 +29,17 @@ const PrescriptionsList = () => {
     const [decisionBusy, setDecisionBusy] = useState(false);
     const [decisionError, setDecisionError] = useState("");
     const [selectedImage, setSelectedImage] = useState(null);
+    const [viewingId, setViewingId] = useState(null);
+    const viewRequest = useRef(null);
+    useEffect(() => () => viewRequest.current?.abort(), []);
+    useEffect(() => {
+        if (!selectedImage?.startsWith("blob:")) return;
+        return () => URL.revokeObjectURL(selectedImage);
+    }, [selectedImage]);
 
     const getImageUrl = (img) => {
         if (!img) return "https://placehold.co/600x800/F4F8EE/74AA34?text=No+Image";
-        if (img.startsWith("http://") || img.startsWith("https://")) return img;
+        if (img.startsWith("blob:") || img.startsWith("http://") || img.startsWith("https://")) return img;
         const endpoint = import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT;
         if (endpoint) {
             return `${endpoint.replace(/\/+$/, "")}/${img.replace(/^\/+/, "")}`;
@@ -76,22 +87,40 @@ const PrescriptionsList = () => {
 
     const { markAsViewed } = useMarkPrescriptionViewed();
 
-    const handleViewImage = async (p) => {
-        setSelectedImage(p.image);
-        if (!p.isViewed) {
-            await markAsViewed(p._id);
+    const handleViewImage = async p => {
+        viewRequest.current?.abort();
+        const request = new AbortController();
+        viewRequest.current = request;
+        setViewingId(p._id);
+        try {
+            const detail = await fetchPrescriptionDetail(p._id, request.signal);
+            const checkout = Boolean(detail.checkoutItems?.length);
+            const image = checkout ? await fetchCheckoutPrescriptionImage(p._id, request.signal) : null;
+            if (request.signal.aborted) return;
+            setOpenedPrescription(detail);
+            setSelectedImage(image ? URL.createObjectURL(image) : detail.image);
+            if (checkout) {
+                queryClient.invalidateQueries({ queryKey: ["prescriptions"] });
+                queryClient.invalidateQueries({ queryKey: ["unread-prescriptions-count"] });
+            } else if (!detail.isViewed) await markAsViewed(p._id);
+        } catch {
+            if (!request.signal.aborted) toast.error("Could not load the prescription document.");
+        } finally {
+            if (viewRequest.current === request && !request.signal.aborted) setViewingId(null);
         }
     };
 
     const handlePrint = (item) => {
         if (!item) return;
         const imgPath = typeof item === "string" ? item : item.image;
-        const url = getImageUrl(imgPath);
-        const patientName = item.name || item.userId?.name || "Customer";
-        const patientPhone = item.phone || item.userId?.phone || "N/A";
-        const patientAddress = item.address?.text || "N/A";
+        const escape = value => String(value ?? "").replace(/[&<>"']/g, character =>
+            ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]));
+        const url = escape(getImageUrl(imgPath));
+        const patientName = escape(item.name || item.userId?.name || "Customer");
+        const patientPhone = escape(item.phone || item.userId?.phone || "N/A");
+        const patientAddress = escape(item.address?.text || "N/A");
         const uploadDate = item.createdAt ? new Date(item.createdAt).toLocaleDateString() : new Date().toLocaleDateString();
-        const status = (item.status || "Pending").toUpperCase();
+        const status = escape((item.status || "Pending").toUpperCase());
 
         const printWindow = window.open("", "_blank", "width=900,height=1100");
         if (!printWindow) {
@@ -362,65 +391,49 @@ const PrescriptionsList = () => {
                                                     )}
                                                     <span>{p.name || p.userId?.name || "Unknown"}</span>
                                                 </div>
-                                                <div className="text-xs text-gray-500 font-normal mt-0.5">{p.phone || p.userId?.phone || p.userId?.email || "No phone"}</div>
+                                                <div className="text-xs text-gray-500 font-normal mt-0.5">{p.status}</div>
                                             </td>
                                             <td className="px-6 py-4">
-                                                <div className="text-xs text-gray-700 max-w-[200px] truncate">{p.address?.text || "No address text"}</div>
-                                                {p.address?.lat && p.address?.lng && (
-                                                    <a
-                                                        href={`https://www.google.com/maps?q=${p.address.lat},${p.address.lng}`}
-                                                        target="_blank"
-                                                        rel="noreferrer"
-                                                        className="text-xs text-primary hover:text-blue-800 flex items-center gap-1 mt-1 font-medium"
-                                                    >
-                                                        <MapPin size={12} /> View on Map
-                                                    </a>
-                                                )}
+                                                <span className="text-xs text-gray-600">Open document for details</span>
                                             </td>
                                             <td className="px-6 py-4">
                                                 <select
                                                     value={p.status}
                                                     aria-label={`Status for ${p.name}`}
                                                     disabled={decisionBusy || ["completed", "rejected"].includes(p.status)}
-                                                    onChange={(e) => handleStatusChange(p._id, e.target.value)}
+                                                    onChange={event => {
+                                                        const status = event.target.value;
+                                                        const action = p.checkoutItems?.length && status === "completed" ? "approve_checkout" : undefined;
+                                                        void handleStatusChange(p._id, status, { action });
+                                                    }}
                                                     className="text-xs border border-gray-200 rounded p-1 outline-none font-semibold text-gray-700 bg-white"
                                                 >
                                                     <option disabled={p.status !== "pending" && !({ pending: ["processing", "rejected"], processing: ["completed", "rejected"] }[p.status] || []).includes("pending")} value="pending">Pending</option>
                                                     <option disabled={p.status !== "processing" && !({ pending: ["processing", "rejected"], processing: ["completed", "rejected"] }[p.status] || []).includes("processing")} value="processing">Processing</option>
-                                                    <option disabled={p.status !== "completed" && !({ pending: ["processing", "rejected"], processing: ["completed", "rejected"] }[p.status] || []).includes("completed")} value="completed">Completed</option>
+                                                    <option disabled={p.status !== "completed" && (p.status !== "processing" || (p.checkoutItems?.length > 0 && !p.isViewed))}
+                                                        value="completed">{p.checkoutItems?.length ? "Approve checkout" : "Completed"}</option>
                                                     <option disabled={p.status !== "rejected" && !({ pending: ["processing", "rejected"], processing: ["completed", "rejected"] }[p.status] || []).includes("rejected")} value="rejected">Rejected</option>
                                                 </select>
-                                                {["completed", "rejected"].includes(p.status) && <button type="button" onClick={() => { setReopenTarget(p); setReopenReason(""); setDecisionError(""); }} className="mt-2 rounded-lg border px-3 py-2 text-sm">Reopen with reason</button>}
+                                                {!p.checkoutItems?.length && ["completed", "rejected"].includes(p.status) && <button type="button" onClick={() => { setReopenTarget(p); setReopenReason(""); setDecisionError(""); }} className="mt-2 rounded-lg border px-3 py-2 text-sm">Reopen with reason</button>}
                                                 <div className="mt-1">{getStatusBadge(p.status)}</div>
                                             </td>
                                             <td className="px-6 py-4 max-w-[200px] truncate text-xs">
-                                                {p.notes || "-"}
+                                                {"Open document for notes"}
                                             </td>
                                             <td className="px-6 py-4">
                                                 <div className="flex items-center justify-end gap-3">
-                                                    <button
-                                                        onClick={() => handlePrint(p)}
-                                                        className="text-gray-500 hover:text-gray-700 bg-gray-50 p-1.5 rounded cursor-pointer transition-colors"
-                                                        title="Print Prescription"
-                                                    >
-                                                        <Printer size={16} />
-                                                    </button>
-                                                    <button
-                                                        onClick={() => handleDownload(p.image)}
-                                                        className="text-green-500 hover:text-green-700 bg-green-50 p-1.5 rounded cursor-pointer transition-colors"
-                                                        title="Download"
-                                                    >
-                                                        <Download size={16} />
-                                                    </button>
+
+
                                                     <button
                                                         onClick={() => handleViewImage(p)}
+                                                        disabled={viewingId === p._id}
                                                         className="text-blue-500 hover:text-primary-dark bg-primary-pale p-1.5 rounded relative cursor-pointer transition-colors"
                                                         title="View Image"
                                                     >
                                                         {!p.isViewed && (
                                                             <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-red-500 rounded-full animate-pulse border border-white"></span>
                                                         )}
-                                                        <Eye size={16} />
+                                                        {viewingId === p._id ? <Loader size={16} className="animate-spin" aria-label="Loading document" /> : <Eye size={16} />}
                                                     </button>
                                                     <button
                                                         onClick={() => handleDelete(p._id)}
@@ -439,13 +452,15 @@ const PrescriptionsList = () => {
                     </div>
                 </div>}
 
+            <Pagination currentPage={page} totalPages={prescriptionsData?.pagination?.totalPages} onPageChange={setPage} />
+
             {/* Image Modal with Print Toolbar */}
             {selectedImage && (
                 <div className="fixed inset-0 z-[100] flex flex-col items-center justify-center p-4 bg-black/85 backdrop-blur-xs">
                     {/* Top Action Bar */}
                     <div className="absolute top-5 right-6 flex items-center gap-4 z-10">
                         <button
-                            onClick={() => handlePrint(selectedImage)}
+                            onClick={() => handlePrint({ ...openedPrescription, image: selectedImage })}
                             className="flex items-center gap-1.5 px-3 py-1.5 bg-white/15 hover:bg-white/25 text-white rounded-lg text-xs font-semibold backdrop-blur transition-all cursor-pointer"
                             title="Print Prescription"
                         >
@@ -467,12 +482,18 @@ const PrescriptionsList = () => {
                         </button>
                     </div>
 
-                    <div className="max-w-4xl max-h-[85vh] p-2 flex items-center justify-center">
+                    <div className="flex max-h-[85vh] max-w-4xl flex-col items-center overflow-auto p-2">
                         <img
                             src={getImageUrl(selectedImage)}
                             alt="Prescription Preview"
-                            className="max-w-full max-h-[80vh] object-contain rounded-xl shadow-2xl bg-white"
+                            className="max-h-[70vh] max-w-full shrink-0 rounded-xl bg-white object-contain shadow-2xl"
                         />
+                        {openedPrescription?.checkoutItems?.length > 0 && <ul aria-label="Checkout items"
+                            className="mt-3 w-full space-y-1 rounded-xl bg-white p-3 text-sm text-gray-900">
+                            {openedPrescription.checkoutItems.map(item => <li key={item.product + ":" + (item.variantId || "")}>
+                                {item.name}{item.variantName && " · " + item.variantName} × {item.quantity}
+                            </li>)}
+                        </ul>}
                     </div>
                 </div>
             )}

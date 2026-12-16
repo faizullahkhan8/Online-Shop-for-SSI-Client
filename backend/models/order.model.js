@@ -2,6 +2,7 @@ import { Schema, SchemaTypes, Types } from "mongoose";
 
 const orderSchema = new Schema(
     {
+        prescriptionId: { type: Schema.Types.ObjectId, ref: "Prescription" },
         businessMigrationVersion: Number,
         legacyPaymentProvenanceUnknown: Boolean,
         currency: { type: String, default: "PKR" },
@@ -161,4 +162,5 @@ const orderSchema = new Schema(
 );
 
 orderSchema.index({ checkoutKey: 1 }, { unique: true, partialFilterExpression: { checkoutKey: { $type: "string" } } });
+orderSchema.index({ status: 1, "items.product": 1, createdAt: -1 });
 export default orderSchema;

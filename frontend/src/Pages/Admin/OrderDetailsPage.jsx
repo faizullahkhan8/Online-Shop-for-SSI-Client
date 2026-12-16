@@ -1,9 +1,11 @@
+import { useSelector } from "react-redux";
 import { getImageUrl } from "../../utils/imageHelper";
 import { PageLoading } from "../../Components/UI/PageLoading";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
     useGetOrderById,
+    useMarkOrderViewed,
     useUpdateOrderStatus,
     useUpdatePaymentStatus,
     useDeleteOrder,
@@ -31,6 +33,16 @@ const OrderDetails = () => {
     const navigate = useNavigate();
 
     const { data: orderData, loading, error } = useGetOrderById(orderId);
+    const { markOrderViewed } = useMarkOrderViewed();
+    const canMarkViewed = useSelector(state => state.auth.user?.role === "admin");
+    const attemptedView = useRef(null);
+    useEffect(() => {
+        if (!orderData?.order || orderData.order.isViewed || attemptedView.current === orderId) return;
+        if (canMarkViewed && window.location.pathname.startsWith("/admin-dashboard/")) {
+            attemptedView.current = orderId;
+            void markOrderViewed(orderId);
+        }
+    }, [canMarkViewed, markOrderViewed, orderData, orderId]);
     const order = orderData?.order || null;
 
     const { cancelOrder, loading: cancelOrderLoading } = useCancelOrder();

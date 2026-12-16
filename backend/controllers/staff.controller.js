@@ -9,7 +9,7 @@ export const getStaff = expressAsyncHandler(async (req, res, next) => {
     const StaffModel = getLocalStaffModel();
     if (!StaffModel) return next(new ErrorResponse("Staff model not found", 500));
 
-    const staff = await StaffModel.find({});
+    const staff = await StaffModel.find({}).select("name role description image parentId").lean();
 
     res.status(200).json({
         success: true,

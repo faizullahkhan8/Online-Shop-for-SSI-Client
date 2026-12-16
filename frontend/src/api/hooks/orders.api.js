@@ -96,11 +96,11 @@ export const usePlaceOrder = () => {
         }
     });
 
-    const placeOrder = async (orderData) => {
+    const placeOrder = async (orderData, options) => {
         if (inFlight.current) return undefined;
         inFlight.current = true;
         try {
-            return await mutation.mutateAsync(orderData);
+            return await mutation.mutateAsync(orderData, options);
         } catch {
             return undefined;
         } finally {
@@ -111,98 +111,34 @@ export const usePlaceOrder = () => {
     return { placeOrder, loading: mutation.isPending };
 };
 
-export const useGetAllOrder = () => {
-    const queryClient = useQueryClient();
+const mapOrderPage = data => ({
+    ...data,
+    orders: (data.orders || []).map(order => ({
+        ...order, id: order._id, date: order.createdAt, totalAmount: order.grandTotal ?? order.totalAmount,
+    })),
+});
 
-    const { data, isLoading: loading, error } = useQuery({
-        queryKey: ["orders"],
-        queryFn: async () => {
-            const response = await apiClient.get(ORDER_ROUTES.GET_ALL);
-            if (response.data?.orders && Array.isArray(response.data.orders)) {
-                response.data.orders = response.data.orders.map((o) => ({
-                    ...o,
-                    id: o._id,
-                    date: o.createdAt,
-                    totalAmount: o.grandTotal ?? o.totalAmount,
-                }));
-            }
-            return response.data;
-        }
+export const useGetAllOrder = ({ page = 1, status } = {}) => {
+    const { data, isLoading: loading, error, refetch } = useQuery({
+        queryKey: ["orders", "list", page, status],
+        queryFn: async ({ signal }) => (await apiClient.get(ORDER_ROUTES.GET_ALL, {
+            params: { page, status, view: "summary" }, signal,
+        })).data,
+        select: mapOrderPage,
     });
-
-    const getAllOrder = async () => {
-        try {
-            return await queryClient.fetchQuery({
-                queryKey: ["orders"],
-                queryFn: async () => {
-                    const response = await apiClient.get(ORDER_ROUTES.GET_ALL);
-                    if (response.data?.orders && Array.isArray(response.data.orders)) {
-                        response.data.orders = response.data.orders.map((o) => ({
-                            ...o,
-                            id: o._id,
-                            date: o.createdAt,
-                            totalAmount: o.grandTotal ?? o.totalAmount,
-                        }));
-                    }
-                    return response.data;
-                }
-            });
-        } catch (error) {
-            const errorMessage = error.response?.data?.message || "Something went wrong. try again!";
-            toast.error(errorMessage);
-            console.log("Error in get all order: ", error.message);
-            return undefined;
-        }
-    };
-
-    return { getAllOrder, loading, data, error };
+    return { data, loading, error, refetch };
 };
 
-export const useGetUserOrders = () => {
-    const queryClient = useQueryClient();
-
-    const { data, isLoading: loading, error } = useQuery({
-        queryKey: ["my-orders"],
-        queryFn: async () => {
-            const response = await apiClient.get(ORDER_ROUTES.MY_ORDERS);
-            if (response.data?.orders && Array.isArray(response.data.orders)) {
-                response.data.orders = response.data.orders.map((o) => ({
-                    ...o,
-                    id: o._id,
-                    date: o.createdAt,
-                    totalAmount: o.grandTotal ?? o.totalAmount,
-                }));
-            }
-            return response.data;
-        }
+export const useGetUserOrders = ({ page = 1, limit = 20, enabled = true } = {}) => {
+    const { data, isLoading: loading, error, refetch } = useQuery({
+        queryKey: ["my-orders", page, limit],
+        enabled,
+        queryFn: async ({ signal }) => (await apiClient.get(ORDER_ROUTES.MY_ORDERS, {
+            params: { page, limit, view: "summary" }, signal,
+        })).data,
+        select: mapOrderPage,
     });
-
-    const getUserOrders = async () => {
-        try {
-            return await queryClient.fetchQuery({
-                queryKey: ["my-orders"],
-                queryFn: async () => {
-                    const response = await apiClient.get(ORDER_ROUTES.MY_ORDERS);
-                    if (response.data?.orders && Array.isArray(response.data.orders)) {
-                        response.data.orders = response.data.orders.map((o) => ({
-                            ...o,
-                            id: o._id,
-                            date: o.createdAt,
-                            totalAmount: o.grandTotal ?? o.totalAmount,
-                        }));
-                    }
-                    return response.data;
-                }
-            });
-        } catch (error) {
-            const errorMessage = error.response?.data?.message || "Something went wrong. try again!";
-            toast.error(errorMessage);
-            console.log("Error in get user orders: ", error.message);
-            return undefined;
-        }
-    };
-
-    return { getUserOrders, loading, data, error };
+    return { data, loading, error, refetch };
 };
 
 export const useGetOrderById = (defaultId = null) => {
@@ -211,7 +147,7 @@ export const useGetOrderById = (defaultId = null) => {
     const { data, isLoading: loading, error } = useQuery({
         queryKey: ["orders", defaultId],
         queryFn: async () => {
-            const response = await apiClient.get(`${ORDER_ROUTES.GET_BY_ID}/${defaultId}`);
+            const response = await apiClient.get(`${ORDER_ROUTES.GET_BY_ID}/${defaultId}`, { params: { view: "detail" } });
             if (response.data?.order) {
                 const o = response.data.order;
                 response.data.order = {
@@ -231,7 +167,7 @@ export const useGetOrderById = (defaultId = null) => {
             return await queryClient.fetchQuery({
                 queryKey: ["orders", orderId],
                 queryFn: async () => {
-                    const response = await apiClient.get(`${ORDER_ROUTES.GET_BY_ID}/${orderId}`);
+                    const response = await apiClient.get(`${ORDER_ROUTES.GET_BY_ID}/${orderId}`, { params: { view: "detail" } });
                     if (response.data?.order) {
                         const o = response.data.order;
                         response.data.order = {

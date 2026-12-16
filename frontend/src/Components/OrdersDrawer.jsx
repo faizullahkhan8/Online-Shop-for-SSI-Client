@@ -5,7 +5,7 @@ import { useGetUserOrders } from "../api/hooks/orders.api";
 
 const OrdersDrawer = ({ isOpen, onClose }) => {
     const navigate = useNavigate();
-    const { data, loading, error } = useGetUserOrders();
+    const { data, loading, error } = useGetUserOrders({ limit: 5, enabled: isOpen });
     const orders = data?.orders?.slice(0, 5) || [];
 
 
@@ -90,7 +90,7 @@ const OrdersDrawer = ({ isOpen, onClose }) => {
                                             {order.status}
                                         </span>
                                     </div>
-                                    
+
                                     <div className="flex justify-between items-end">
                                         <div>
                                             <p className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-1">

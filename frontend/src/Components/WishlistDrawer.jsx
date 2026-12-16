@@ -1,3 +1,4 @@
+import { productPath, requiresProductRedirect } from "../utils/productPath";
 import AnimatedDrawer from "./AnimatedDrawer";
 import { X, Heart, Trash2, ShoppingCart } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
@@ -26,7 +27,13 @@ const WishlistDrawer = ({ isOpen, onClose }) => {
     };
 
     const handleAddToCart = (item) => {
-        if ((item.variants || []).some(variant => variant.active !== false)) { onClose(); navigate(`/product/${item._id || item.id}`); return; }
+        if ((item.variants || []).some(variant => variant.active !== false)) {
+            onClose();
+            const path = productPath(item);
+            if (requiresProductRedirect(item)) window.location.assign(path);
+            else navigate(path);
+            return;
+        }
         if (!(Number(item.stock) > 0)) return;
         dispatch(addToCart({ ...item, quantity: 1 }));
         handleRemoveItem(item); // Optional: remove from wishlist after adding to cart
@@ -107,7 +114,7 @@ const WishlistDrawer = ({ isOpen, onClose }) => {
                                         )}
                                     </div>
                                     <div className="flex-1 flex flex-col justify-between">
-                                        <Link to={`/product/${item._id || item.id}`} onClick={onClose} className="text-sm font-bold text-gray-900 line-clamp-2 leading-snug hover:text-primary transition-colors">
+                                        <Link to={productPath(item)} reloadDocument={requiresProductRedirect(item)} onClick={onClose} className="text-sm font-bold text-gray-900 line-clamp-2 leading-snug hover:text-primary transition-colors">
                                             {item.name}
                                         </Link>
                                         <div className="flex items-center justify-between mt-2">

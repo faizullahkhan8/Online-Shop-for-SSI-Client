@@ -966,6 +966,79 @@ describe("P1 and P2 account, shopping, reporting, and socket regressions", { con
         }
     });
 
+    it("serves scoped API representations while keeping existing routes compatible", async () => {
+        const item = await product(10);
+        const Product = db.getLocalProductModel();
+        await Product.updateOne({ _id: item._id }, { $set: { description: "<p>Long editor-only fixture</p>" } });
+        const key = "search=" + encodeURIComponent(item.name);
+        const legacy = await request("/products/all?" + key);
+        const compact = await request("/products/all?view=picker&" + key);
+        assert.equal(compact.status, 200, JSON.stringify(compact.body));
+        assert.equal(compact.body.products[0]._id, String(item._id));
+        assert.equal(compact.body.products[0].description, undefined);
+        assert.ok(Buffer.byteLength(JSON.stringify(compact.body)) < Buffer.byteLength(JSON.stringify(legacy.body)));
+        assert.equal((await request("/products/all?view=private")).status, 400);
+        assert.equal((await request("/products/all?view=order-picker")).status, 401);
+        const seenCustomers = await request("/users/all?view=picker&limit=1&search=" + encodeURIComponent(customer.email),
+            { cookie: adminAuth.cookie });
+        assert.equal(seenCustomers.status, 200);
+        assert.equal(seenCustomers.body.users[0]._id, String(customer._id));
+        assert.deepEqual(Object.keys(seenCustomers.body.users[0]).sort(), ["_id", "email", "name"]);
+
+        assert.notEqual((await request("/homepage?view=editor", { cookie: customerAuth.cookie })).status, 200);
+        assert.equal((await request("/homepage?view=editor", { cookie: adminAuth.cookie })).status, 200);
+        const chrome = await request("/homepage?view=chrome");
+        const storefront = await request("/homepage?view=storefront");
+        assert.equal(chrome.status, 200, JSON.stringify(chrome.body));
+        assert.ok(chrome.body.sections.every(section => ["footer", "top_micro_bar", "whatsapp_fab"].includes(section.type)));
+        assert.ok(storefront.body.sections.every(section => !["footer", "top_micro_bar", "whatsapp_fab"].includes(section.type)));
+
+        const added = await request("/users/wishlist/add", { method: "POST", cookie: customerAuth.cookie, body: { productId: String(item._id) } });
+        assert.ok([200, 201].includes(added.status), JSON.stringify(added.body));
+        const saved = await request("/users/wishlist?view=summary", { cookie: customerAuth.cookie });
+        const entry = saved.body.wishlist.find(product => product._id === String(item._id));
+        assert.ok(entry);
+        assert.equal(entry.description, undefined);
+        assert.notEqual((await request("/users/wishlist?view=summary")).status, 200);
+
+        const placed = await request("/orders/place-order", { method: "POST", cookie: customerAuth.cookie, body: orderPayload(item) });
+        assert.equal(placed.status, 201, JSON.stringify(placed.body));
+        const id = placed.body.order._id;
+        await Product.updateOne({ _id: item._id }, { $set: { name: "Changed catalog name" } });
+        const myOrders = await request("/orders/my-orders?view=summary&limit=1", { cookie: customerAuth.cookie });
+        assert.equal(myOrders.status, 200, JSON.stringify(myOrders.body));
+        const order = myOrders.body.orders[0];
+        assert.equal(order._id, id);
+        assert.equal(order.items[0].name, item.name);
+        assert.deepEqual(order.items[0].product, { _id: String(item._id), slug: item.slug });
+        assert.equal(order.recipient, undefined);
+        assert.equal(order.history, undefined);
+        assert.ok(myOrders.body.pagination.total >= 1);
+        const adminOrders = await request("/orders/get-all?view=summary&limit=1&status=pending", { cookie: adminAuth.cookie });
+        assert.equal(adminOrders.body.orders[0].recipient.street, undefined);
+        assert.equal(adminOrders.body.orders[0].status, "pending");
+        assert.notEqual((await request("/orders/get-all?view=summary", { cookie: customerAuth.cookie })).status, 200);
+        const detail = await request("/orders/" + id + "?view=detail", { cookie: adminAuth.cookie });
+        assert.equal(detail.body.order.isViewed, false);
+        assert.equal(detail.body.order.items[0].name, item.name);
+        assert.equal(detail.body.order.items[0].product.description, undefined);
+        assert.equal((await request("/orders/" + id + "/mark-viewed", { method: "PATCH", cookie: adminAuth.cookie })).status, 200);
+        assert.equal((await request("/orders/" + id + "?view=detail", { cookie: adminAuth.cookie })).body.order.isViewed, true);
+        assert.equal((await request("/orders/" + id + "?view=detail")).status, 401);
+
+        const Prescription = db.getLocalPrescriptionModel();
+        const rx = await Prescription.create({ userId: customer._id, name: "Summary fixture", phone: "03000000000",
+            image: "/fixture-private.webp", imagekitFileId: "fixture-private", address: { lat: 33.7, lng: 73.0, text: "Private fixture address" } });
+        const rxList = await request("/prescriptions/my?view=summary&limit=1", { cookie: customerAuth.cookie });
+        const prescription = rxList.body.prescriptions[0];
+        assert.equal(prescription._id, String(rx._id));
+        assert.equal(prescription.image, undefined);
+        assert.equal(prescription.address, undefined);
+        assert.equal((await request("/prescriptions/" + rx._id, { cookie: customerAuth.cookie })).body.prescription.image, "/fixture-private.webp");
+        assert.equal((await request("/prescriptions/" + rx._id, { cookie: (await login(other)).cookie })).status, 404);
+        assert.notEqual((await request("/prescriptions?view=summary", { cookie: customerAuth.cookie })).status, 200);
+    });
+
     it("searches literal names and brands safely and validates malformed catalog filters", async () => {
         const p = await product(); p.name = `Literal (test)+ ${randomUUID()}`; p.brand = `Brand ${randomUUID()}`; await p.save();
         for (const search of [p.name, p.brand]) { const q = new URLSearchParams({ search }); assert.equal((await request(`/products/all?${q}`)).body.products[0]._id, String(p._id)); }
@@ -1882,6 +1955,61 @@ describe("P1 and P2 account, shopping, reporting, and socket regressions", { con
             const otherSession = await login(other);
             assert.ok(!(await request("/prescriptions/my", { cookie: otherSession.cookie })).body.prescriptions.some(entry => entry._id === created._id));
         } finally { files.upload = original; }
+    });
+
+    it("uses a private prescription to approve exactly one matching checkout", async () => {
+        const { default: sharp } = await import("sharp");
+        const item = await product(4);
+        const classify = value => request("/products/update/" + item._id, {
+            method: "PATCH", cookie: adminAuth.cookie, body: { data: JSON.stringify({ requiresPrescription: value }) },
+        });
+        assert.equal((await classify("true")).status, 400);
+        assert.equal((await classify(true)).status, 200);
+        const editable = await request("/products/admin/" + item._id + "/edit", { cookie: adminAuth.cookie });
+        assert.equal(editable.body.product.requiresPrescription, true);
+        const body = orderPayload(item);
+        const check = cookie => request("/prescriptions/checkout/status", {
+            method: "POST", cookie, body: { items: body.items },
+        });
+        const place = (cookie, order = body) => request("/orders/place-order", { method: "POST", cookie, body: order });
+        assert.equal((await check(customerAuth.cookie)).body.status, "required");
+        assert.equal((await place(customerAuth.cookie)).status, 409);
+
+        const png = await sharp({ create: { width: 32, height: 32, channels: 3, background: "white" } }).png().toBuffer();
+        const form = new FormData();
+        form.append("image", new Blob([png], { type: "image/png" }), "sample.png");
+        form.append("items", JSON.stringify(body.items));
+        const uploaded = await fetch(base + "/api/prescriptions/checkout", {
+            method: "POST", headers: { cookie: customerAuth.cookie }, body: form,
+        });
+        assert.equal(uploaded.status, 201, JSON.stringify(await uploaded.clone().json()));
+        assert.equal((await uploaded.json()).status, "pending");
+        assert.equal((await check(customerAuth.cookie)).body.status, "pending");
+        const otherSession = await login(other);
+        assert.equal((await check(otherSession.cookie)).body.status, "required");
+        const document = await db.getLocalPrescriptionModel().findOne({ userId: customer._id, "checkoutItems.product": item._id });
+        const path = "/prescriptions/" + document._id;
+        const decide = (status, action) => request(path + "/status", {
+            method: "PUT", cookie: adminAuth.cookie, body: { status, action },
+        });
+        assert.equal((await request(path, { cookie: customerAuth.cookie })).body.prescription.privateImage, undefined);
+        assert.equal((await fetch(base + "/api" + path + "/checkout-image", { headers: { cookie: customerAuth.cookie } })).status, 401);
+        assert.equal((await decide("processing")).status, 200);
+        assert.equal((await decide("completed", "approve_checkout")).status, 409);
+        const image = await fetch(base + "/api" + path + "/checkout-image", { headers: { cookie: adminAuth.cookie } });
+        assert.equal(image.status, 200);
+        assert.equal(image.headers.get("content-type"), "image/webp");
+        assert.match(image.headers.get("cache-control"), /no-store/);
+        assert.ok((await image.arrayBuffer()).byteLength > 0);
+        assert.equal((await decide("completed", "approve_checkout")).status, 200);
+        assert.equal((await check(customerAuth.cookie)).body.status, "approved");
+        assert.equal((await place(customerAuth.cookie, { ...body, items: [{ ...body.items[0], quantity: 2 }] })).status, 409);
+
+        const order = await place(customerAuth.cookie);
+        assert.equal(order.status, 201, JSON.stringify(order.body));
+        assert.equal(String((await db.getLocalPrescriptionModel().findById(document._id)).consumedOrder), order.body.order._id);
+        assert.equal((await place(customerAuth.cookie)).status, 409);
+        assert.equal((await db.getLocalProductModel().findById(item._id)).stock, 3);
     });
 
     it("disconnects subscriptions on logout", async () => {

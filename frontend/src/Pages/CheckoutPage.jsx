@@ -8,6 +8,8 @@ import { useState, useEffect, useRef } from "react";
 import { useSelector, useDispatch } from "react-redux";
 import { useNavigate, Link } from "react-router-dom";
 import { usePlaceOrder } from "../api/hooks/orders.api";
+import { useCheckoutPrescription } from "../api/hooks/prescription.api.js";
+import CheckoutPrescriptionNotice from "../Components/CheckoutPrescriptionNotice.jsx";
 import { useGetSettings } from "../api/hooks/settings.api";
 import { useUpdateUser } from "../api/hooks/user.api";
 import { consumeCheckoutItems } from "../store/slices/cartSlice";
@@ -38,7 +40,16 @@ const CheckoutPage = () => {
     const items = allItems.filter((item) => item.selected);
     const totalAmount = items.reduce((sum, item) => sum + item.totalPrice, 0);
 
-    const { placeOrder, loading: isLoading } = usePlaceOrder();
+    const { placeOrder } = usePlaceOrder();
+    const orderLock = useRef(false);
+    const [orderStage, setOrderStage] = useState("");
+    const isLoading = Boolean(orderStage);
+    const prescriptionItems = items.filter(item => /^[0-9a-f]{24}$/i.test(item._id)).map(item => ({
+        product: item._id, variantId: item.variantId, quantity: item.quantity,
+    }));
+    const { status: prescription, upload: uploadPrescription } = useCheckoutPrescription(prescriptionItems, user?._id);
+    const prescriptionAllowed = prescription.isSuccess && !prescription.isFetching
+        && ["not_required", "approved"].includes(prescription.data.status);
     const { data: settingsData, loading: settingsLoading } = useGetSettings();
 
     const [formData, setFormData] = useState({
@@ -223,28 +234,10 @@ const CheckoutPage = () => {
         return false;
     };
 
-    const [loadingMessageIndex, setLoadingMessageIndex] = useState(0);
-    const loadingMessages = [
-        "Verifying your order...",
-        "Checking inventory...",
-        "Processing details...",
-        "Finalizing placement...",
-        "Almost there..."
-    ];
-
-    useEffect(() => {
-        let interval;
-        if (isLoading) {
-            interval = setInterval(() => {
-                setLoadingMessageIndex(prev => (prev + 1) % loadingMessages.length);
-            }, 1500);
-        } else {
-            setLoadingMessageIndex(0);
-        }
-        return () => clearInterval(interval);
-    }, [isLoading]);
-
     const processOrder = async (orderData, savePermanently) => {
+        if (!prescriptionAllowed || orderLock.current || !orderData) return;
+        orderLock.current = true;
+        setOrderStage(savePermanently ? "Saving address..." : "Placing order...");
         try {
             if (savePermanently && user) {
                 const updatedUser = {
@@ -271,7 +264,12 @@ const CheckoutPage = () => {
                 dispatch(loginSuccess(res.user));
             }
 
-            const response = await placeOrder(orderData);
+            setOrderStage("Placing order...");
+            const response = await placeOrder(orderData, {
+                onError: error => {
+                    if (error.response?.status === 409 && prescription.data.status === "approved") void prescription.refetch();
+                },
+            });
             if (response?.success && response?.order?._id) {
                 dispatch(consumeCheckoutItems({ items: orderData.items }));
 
@@ -280,14 +278,17 @@ const CheckoutPage = () => {
                 });
             }
         } catch (error) {
-            console.error("Order failed:", error);
+            console.error("Order submission failed:", error.message);
         } finally {
+            orderLock.current = false;
+            setOrderStage("");
             setShowAddressPrompt(false);
         }
     };
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        if (!prescriptionAllowed || orderLock.current || showAddressPrompt) return;
 
         // Filter out mock products (like "fbt-1" from Frequently Bought Together)
         // to prevent MongoDB cast errors on the backend
@@ -601,10 +602,12 @@ const CheckoutPage = () => {
                                 </div>
                             </div>
 
+                            <CheckoutPrescriptionNotice key={JSON.stringify(prescriptionItems)}
+                                status={prescription} upload={uploadPrescription} items={prescriptionItems} userId={user?._id} />
                             <button
                                 type="submit"
                                 form="checkout-form"
-                                disabled={isLoading}
+                                disabled={isLoading || !prescriptionAllowed}
                                 className="w-full bg-primary text-white py-4 rounded-xl font-black text-sm uppercase tracking-widest flex items-center justify-center gap-2 hover:bg-primary-dark transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-lg hover:shadow-xl hover:-translate-y-0.5 cursor-pointer"
                             >
                                 {isLoading ? (
@@ -639,18 +642,21 @@ const CheckoutPage = () => {
                         <div className="flex flex-col gap-3">
                             <button
                                 onClick={() => processOrder(pendingOrderData, true)}
+                                disabled={isLoading || !prescriptionAllowed}
                                 className="w-full bg-primary text-white py-3.5 rounded-xl text-sm font-black uppercase tracking-widest hover:bg-primary-dark transition-all cursor-pointer"
                             >
                                 Save Permanently & Order
                             </button>
                             <button
                                 onClick={() => processOrder(pendingOrderData, false)}
+                                disabled={isLoading || !prescriptionAllowed}
                                 className="w-full bg-gray-100 text-gray-700 py-3.5 rounded-xl text-sm font-black uppercase tracking-widest hover:bg-gray-200 transition-all cursor-pointer"
                             >
                                 Just for this Order
                             </button>
                             <button
                                 onClick={() => setShowAddressPrompt(false)}
+                                disabled={isLoading}
                                 className="w-full bg-transparent text-gray-400 py-2 mt-2 rounded-xl text-xs font-bold uppercase tracking-widest hover:text-gray-600 transition-all cursor-pointer"
                             >
                                 Cancel
@@ -670,7 +676,7 @@ const CheckoutPage = () => {
                         </div>
                         <h2 className="text-xl font-black text-gray-900 mb-2">Processing Order</h2>
                         <p className="text-sm font-bold text-gray-500 animate-pulse">
-                            {loadingMessages[loadingMessageIndex]}
+                            {orderStage}
                         </p>
                     </div>
                 </div>

@@ -91,13 +91,13 @@ export const useUploadPrescription = () => {
     return { uploadPrescription, loading: mutation.isPending };
 };
 
-export const useGetAllPrescriptions = () => {
+export const useGetAllPrescriptions = (page = 1) => {
     const queryClient = useQueryClient();
 
     const { data, isLoading: loading, error } = useQuery({
-        queryKey: ["prescriptions", "all"],
+        queryKey: ["prescriptions", "all", page],
         queryFn: async () => {
-            const response = await apiClient.get("/prescriptions");
+            const response = await apiClient.get("/prescriptions", { params: { view: "summary", page } });
             return response.data;
         }
     });
@@ -105,9 +105,9 @@ export const useGetAllPrescriptions = () => {
     const getAllPrescriptions = async () => {
         try {
             return await queryClient.fetchQuery({
-                queryKey: ["prescriptions", "all"],
+                queryKey: ["prescriptions", "all", page],
                 queryFn: async () => {
-                    const response = await apiClient.get("/prescriptions");
+                    const response = await apiClient.get("/prescriptions", { params: { view: "summary", page } });
                     return response.data;
                 }
             });
@@ -120,13 +120,13 @@ export const useGetAllPrescriptions = () => {
     return { getAllPrescriptions, loading, data, error };
 };
 
-export const useGetUserPrescriptions = () => {
+export const useGetUserPrescriptions = (page = 1) => {
     const queryClient = useQueryClient();
 
     const { data, isLoading: loading, error } = useQuery({
-        queryKey: ["prescriptions", "my"],
+        queryKey: ["prescriptions", "my", page],
         queryFn: async () => {
-            const response = await apiClient.get("/prescriptions/my");
+            const response = await apiClient.get("/prescriptions/my", { params: { view: "summary", page } });
             return response.data;
         }
     });
@@ -134,9 +134,9 @@ export const useGetUserPrescriptions = () => {
     const getUserPrescriptions = async () => {
         try {
             return await queryClient.fetchQuery({
-                queryKey: ["prescriptions", "my"],
+                queryKey: ["prescriptions", "my", page],
                 queryFn: async () => {
-                    const response = await apiClient.get("/prescriptions/my");
+                    const response = await apiClient.get("/prescriptions/my", { params: { view: "summary", page } });
                     return response.data;
                 }
             });
@@ -202,3 +202,41 @@ export const useDeletePrescription = () => {
 
     return { deletePrescription, loading: mutation.isPending };
 };
+
+export async function fetchPrescriptionDetail(id, signal) {
+    const { data } = await apiClient.get("/prescriptions/" + encodeURIComponent(id), { signal });
+    return data.prescription;
+}
+
+const checkoutPrescriptionKey = (userId, items) => ["prescriptions", "checkout", userId, items];
+
+export function useCheckoutPrescription(items, userId) {
+    const client = useQueryClient();
+    const status = useQuery({
+        queryKey: checkoutPrescriptionKey(userId, items),
+        enabled: Boolean(userId && items.length),
+        retry: false,
+        queryFn: async ({ signal }) => (await apiClient.post("/prescriptions/checkout/status", { items }, {
+            signal, timeout: 15000,
+        })).data,
+    });
+    const upload = useMutation({
+        mutationFn: async ({ file, items }) => {
+            const body = new FormData();
+            body.append("image", file);
+            body.append("items", JSON.stringify(items));
+            return (await apiClient.post("/prescriptions/checkout", body, {
+                headers: { "Content-Type": "multipart/form-data" },
+            })).data;
+        },
+        onSuccess: (data, target) => {
+            client.setQueryData(checkoutPrescriptionKey(target.userId, target.items), data);
+        },
+    });
+    return { status, upload };
+}
+
+export async function fetchCheckoutPrescriptionImage(id, signal) {
+    const response = await apiClient.get(`/prescriptions/${id}/checkout-image`, { responseType: "blob", signal });
+    return response.data;
+}

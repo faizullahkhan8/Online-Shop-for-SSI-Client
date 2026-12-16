@@ -261,7 +261,7 @@ export const useGetWishlist = () => {
     const { data, isLoading: loading, error } = useQuery({
         queryKey: ["wishlist"],
         queryFn: async () => {
-            const response = await apiClient.get(WISHLIST_ROUTES.GET);
+            const response = await apiClient.get(WISHLIST_ROUTES.GET, { params: { view: "summary" } });
             return response.data;
         }
     });
@@ -271,7 +271,7 @@ export const useGetWishlist = () => {
             return await queryClient.fetchQuery({
                 queryKey: ["wishlist"],
                 queryFn: async () => {
-                    const response = await apiClient.get(WISHLIST_ROUTES.GET);
+                    const response = await apiClient.get(WISHLIST_ROUTES.GET, { params: { view: "summary" } });
                     return response.data;
                 }
             });
@@ -346,13 +346,13 @@ export const useRemoveFromWishlist = () => {
     return { removeFromWishlist, loading: mutation.isPending };
 };
 
-export const useGetAllUsers = () => {
+export const useGetAllUsers = (page, view = "summary", search = "") => {
     const queryClient = useQueryClient();
 
     const { data, isLoading: loading, error } = useQuery({
-        queryKey: ["users"],
+        queryKey: ["users", page, view, search],
         queryFn: async () => {
-            const response = await apiClient.get(USER_ROUTES.GET_ALL || "/users/all");
+            const response = await apiClient.get(USER_ROUTES.GET_ALL || "/users/all", { params: page ? { view, page, search } : undefined });
             return response.data;
         }
     });
@@ -360,9 +360,9 @@ export const useGetAllUsers = () => {
     const getAllUsers = async () => {
         try {
             return await queryClient.fetchQuery({
-                queryKey: ["users"],
+                queryKey: ["users", page, view, search],
                 queryFn: async () => {
-                    const response = await apiClient.get(USER_ROUTES.GET_ALL || "/users/all");
+                    const response = await apiClient.get(USER_ROUTES.GET_ALL || "/users/all", { params: page ? { view, page, search } : undefined });
                     return response.data;
                 }
             });
