@@ -16,8 +16,10 @@ import { SORT_OPTIONS, catalogQuery, clearCatalogFilters, filterChips, filterCou
 const productGrid = "grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 xl:grid-cols-4";
 export default function ProductListPage({ scope } = {}) {
     const [params, setParams] = useSearchParams();
+    const showCollections = scope?.category.slug !== "medicine";
     const filters = readCatalogFilters(params);
     if (scope) filters.category = [];
+    if (!showCollections) filters.collection = "";
     const query = catalogQuery(scope ? { ...filters, category: [scope.category._id] } : filters, params);
     const { data, loading, refreshing, isPlaceholderData, error, refetch } = useCatalogProducts(query);
     const [mobileOpen, setMobileOpen] = useState(false);
@@ -26,8 +28,8 @@ export default function ProductListPage({ scope } = {}) {
     const busy = loading && !data;
     const slowSearch = useSlowSearch(refreshing);
     const products = data?.products || [];
-    const collectionList = useCollections();
-    const facets = { ...data?.facets, collections: collectionList.data?.collections || [] };
+    const collectionList = useCollections(false, showCollections);
+    const facets = { ...data?.facets, collections: showCollections ? collectionList.data?.collections || [] : [] };
     const chosenCollection = facets.collections.find(item => item.slug === filters.collection);
     const count = filterCount(filters);
     const chips = filterChips(filters, facets);
