@@ -16,7 +16,7 @@ import { SORT_OPTIONS, catalogQuery, clearCatalogFilters, filterChips, filterCou
 const productGrid = "grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 xl:grid-cols-4";
 export default function ProductListPage({ scope } = {}) {
     const [params, setParams] = useSearchParams();
-    const showCollections = scope?.category.slug !== "medicine";
+    const showCollections = !scope;
     const filters = readCatalogFilters(params);
     if (scope) filters.category = [];
     if (!showCollections) filters.collection = "";
