@@ -675,6 +675,8 @@ const EditForm = ({ section, onChange, onSingleMidBannerImageChange, onSingleMid
                             fallbackText="This grid uses the automatic source below. Add products to choose the items yourself." />
                         <SectionDivider label="Automatic Fallback" />
                         <GridCategoryField value={cfg.categoryId} onChange={categoryId => set("categoryId", categoryId)} />
+                        {cfg.categoryId && <SelectField label="Automatic Grid Layout" value={cfg.gridLayout || "grid"} onChange={v => set("gridLayout", v)}
+                            options={[{ value: "grid", label: "Grid" }, { value: "carousel", label: "Single-row carousel" }]} />}
                         <SelectField label="Product Source" value={cfg.productSource || "top_sellers"} onChange={v => set("productSource", v)}
                             options={[{ value: "top_sellers", label: "Top Sellers" }, { value: "featured", label: "Featured" }, { value: "on_sale", label: "On Sale" }, { value: "new_arrivals", label: "New Arrivals" }]} />
                         <NumberField label="Automatic Product Count" value={cfg.productCount} onChange={v => set("productCount", v)} min={2} max={12} />

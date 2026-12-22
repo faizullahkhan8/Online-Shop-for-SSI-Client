@@ -15,6 +15,7 @@ import FlashSale from "../Components/HomeSections/FlashSale";
 import { categoryPath } from "../utils/categoryPath";
 import ProductsGrid, { CategoryProductsGrid } from "../Components/HomeSections/ProductsGrid";
 import CollectionProductsRail from "../Components/HomeSections/CollectionProductsRail";
+import CategoryProductsRail from "../Components/HomeSections/CategoryProductsRail";
 import SelectedProductsRail from "../Components/HomeSections/SelectedProductsRail";
 import FeaturedProductSection from "../Components/HomeSections/FeaturedProductSection";
 import { categoryGridQuery } from "../utils/catalogFilters";
@@ -256,7 +257,9 @@ const HomePage = ({ previewSections = null, activePreviewIdx = null }) => {
                         const query = categoryGridQuery(cfg);
                         if (query) {
                             return <div key={sec._id || idx}>{wrap(
-                                <CategoryProductsGrid config={cfg} query={query} preview={Boolean(previewSections)} />
+                                cfg.gridLayout === "carousel"
+                                    ? <CategoryProductsRail config={cfg} query={query} preview={Boolean(previewSections)} />
+                                    : <CategoryProductsGrid config={cfg} query={query} preview={Boolean(previewSections)} />
                             )}</div>;
                         }
                         const count = cfg.productCount || 6;

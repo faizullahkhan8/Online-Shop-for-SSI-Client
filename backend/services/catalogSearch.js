@@ -196,6 +196,7 @@ export async function searchCatalog(query, { archived = false, storefront = fals
     const compact = storefront || view !== null;
     if (storefront && f.limit > 48) throw new ErrorResponse("Storefront page size cannot exceed 48", 400);
     if (storefront) catalogSearchText(f.search);
+    const idsOnly = storefront && query.view === "ids";
     const suggestions = storefront && scalar(query.suggestions, "suggestions") === "true";
     const canPageEarly = suggestions && !f.facets && !f.categories.length && !f.brands.length && !f.vendors.length
         && f.minRating === null && f.minPrice === null && f.maxPrice === null && !f.availability && !f.onSale
@@ -258,11 +259,26 @@ export async function searchCatalog(query, { archived = false, storefront = fals
         { $sort: preserveProductOrder ? { _collectionPosition: 1 } : sorts[f.sort] },
         { $skip: (f.page - 1) * f.limit }, { $limit: f.limit },
     ];
+    // Category rails need the ranked IDs only. Skip offer/review joins when neither
+    // the filters nor the sorting depend on those calculated fields.
+    const canPageIdsDirectly = idsOnly && !f.facets && !f.brands.length && !f.vendors.length
+        && f.minRating === null && f.minPrice === null && f.maxPrice === null && !f.availability && !f.onSale
+        && ["newest", "bestselling", "featured"].includes(f.sort);
+    if (canPageIdsDirectly) {
+        const [result] = await Product.aggregate([...candidates, { $facet: {
+            products: [...page, { $project: { _id: 1 } }],
+            total: [{ $count: "count" }],
+        } }]).option({ maxTimeMS: 4000 });
+        const totalProducts = result.total[0]?.count || 0;
+        return { success: true, productIds: result.products.map(product => String(product._id)),
+            totalProducts, totalPages: Math.ceil(totalProducts / f.limit), currentPage: f.page };
+    }
     const thumbnail = { $cond: [
         { $ne: [{ $ifNull: ["$image", ""] }, ""] }, "$image",
         { $ifNull: [{ $arrayElemAt: ["$images.url", 0] }, { $arrayElemAt: ["$images.filePath", 0] }] },
     ] };
-    const projection = view === "picker" ? { $project: { name: 1, price: 1, image: thumbnail } }
+    const projection = idsOnly ? { $project: { _id: 1 } }
+        : view === "picker" ? { $project: { name: 1, price: 1, image: thumbnail } }
         : view === "order-picker" ? { $project: {
             name: 1, price: 1, stock: 1, requiresPrescription: 1, image: thumbnail,
             variants: { $map: { input: "$_active", in: {
@@ -293,6 +309,8 @@ export async function searchCatalog(query, { archived = false, storefront = fals
     if (compact) aggregation.option({ maxTimeMS: 4000 });
     const [result] = await aggregation;
     const totalProducts = result.total[0]?.count || 0;
+    if (idsOnly) return { success: true, productIds: result.products.map(product => String(product._id)),
+        totalProducts, totalPages: Math.ceil(totalProducts / f.limit), currentPage: f.page };
     const related = [{ path: "category", select: "name" }];
     if (!compact) related.push({ path: "vendor", select: "name image" });
     const products = suggestions || view === "picker" || view === "order-picker" ? result.products : await Product.populate(result.products, related);

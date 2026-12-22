@@ -790,6 +790,14 @@ describe("P1 and P2 account, shopping, reporting, and socket regressions", { con
         assert.deepEqual(sale.body.products.map(product => product._id), [String(top._id)]);
         const unsoldCategory = await get("bestselling", { category: String(other._id), onSale: "true" });
         assert.equal(unsoldCategory.body.totalProducts, 0);
+        for (const [sort, extras] of [["bestselling", {}], ["newest", {}], ["featured", {}], ["newest", { onSale: "true" }]]) {
+            const cards = await get(sort, extras);
+            const ids = await get(sort, { ...extras, view: "ids" });
+            assert.equal(ids.status, 200, JSON.stringify(ids.body));
+            assert.deepEqual(ids.body.productIds, cards.body.products.map(product => product._id));
+            assert.equal(ids.body.totalProducts, cards.body.totalProducts);
+            assert.equal(Object.hasOwn(ids.body, "products"), false);
+        }
     });
 
     it("scopes curated collections by visibility and preserves product order across catalog views", async () => {
