@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { geocode, samePosition, validPosition } from "../utils/location.js";
 
-export function useAddressLookup({ position, text = "", savedPosition, savedText = "", onPosition, onAddress }) {
+export function useAddressLookup({ position, text = "", savedPosition, savedText = "", lookupSavedAddress = false, searchText = text, onPosition, onAddress }) {
     const latest = useRef({ position, text, onPosition, onAddress });
     const forwardPin = useRef(null), reverseText = useRef(null);
     const [reverseBusy, setReverseBusy] = useState(false), [forwardBusy, setForwardBusy] = useState(false);
@@ -27,15 +27,16 @@ export function useAddressLookup({ position, text = "", savedPosition, savedText
         return () => { active = false; clearTimeout(timer); controller.abort(); setReverseBusy(false); };
     }, [position?.lat, position?.lng, savedPosition?.lat, savedPosition?.lng]);
     useEffect(() => {
-        if (text.length < 5 || text === savedText || text === reverseText.current) return;
+        if (text.trim().length < 5 || text === reverseText.current) return;
         const originalPin = latest.current.position;
+        if (text === savedText && (!lookupSavedAddress || validPosition(savedPosition) || validPosition(originalPin))) return;
         let active = true;
         const controller = new AbortController();
+        setForwardBusy(true);
         const timer = setTimeout(async () => {
-            setForwardBusy(true);
             const timeout = setTimeout(() => controller.abort(), 10000);
             try {
-                const pin = await geocode("search", text, controller.signal);
+                const pin = await geocode("search", searchText, controller.signal);
                 if (active && pin && samePosition(originalPin, latest.current.position)) {
                     forwardPin.current = pin;
                     latest.current.onPosition(pin);
@@ -44,6 +45,6 @@ export function useAddressLookup({ position, text = "", savedPosition, savedText
             finally { clearTimeout(timeout); if (active) setForwardBusy(false); }
         }, 1500);
         return () => { active = false; clearTimeout(timer); controller.abort(); setForwardBusy(false); };
-    }, [text, savedText]);
+    }, [text, savedText, searchText, lookupSavedAddress, savedPosition?.lat, savedPosition?.lng]);
     return reverseBusy || forwardBusy;
 }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { create, act } from "react-test-renderer";
 import { useAddressLookup } from "../src/hooks/useAddressLookup.js";
-import { validPosition, samePosition, savedRecipient, geocode } from "../src/utils/location.js";
+import { validPosition, samePosition, savedRecipient, geocode, hasDeliveryAddressChanged } from "../src/utils/location.js";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -17,13 +17,50 @@ it("preserves zero coordinates and clears fields when switching saved customers"
     assert.equal(user.street, ""); assert.equal(user.phone, ""); assert.equal(user.lat, undefined);
 });
 
+it("recognizes the saved checkout address even after its missing coordinates are resolved", () => {
+    const address = { street: "Main Street", addressLine2: "Unit 7", city: "Bannu", state: "Khyber Pakhtunkhwa" };
+    const recipient = savedRecipient({ addresses: [address] });
+    assert.equal(hasDeliveryAddressChanged(address, recipient), false);
+    assert.equal(hasDeliveryAddressChanged(address, { ...recipient, lat: 32.98, lng: 70.58 }), false);
+    assert.equal(hasDeliveryAddressChanged(address, { ...recipient, street: " main   street " }), false);
+    assert.equal(hasDeliveryAddressChanged(address, { ...recipient, addressLine2: "Unit 8" }), true);
+    assert.equal(hasDeliveryAddressChanged(address, { ...recipient, city: "Peshawar" }), true);
+    assert.equal(hasDeliveryAddressChanged(undefined, recipient), true);
+
+    const pinnedAddress = { ...address, lat: "32.98", lng: "70.58" };
+    assert.equal(hasDeliveryAddressChanged(pinnedAddress, { ...recipient, lat: 32.98, lng: 70.58 }), false);
+    assert.equal(hasDeliveryAddressChanged(pinnedAddress, { ...recipient, lat: 32.99, lng: 70.58 }), true);
+});
+
 it("never geocodes over saved DB address and coordinates", async () => {
     const original = globalThis.fetch; let calls = 0, root;
     globalThis.fetch = async () => { calls++; throw new Error("must not fetch"); };
     try {
-        await act(async () => { root = create(React.createElement(Harness, { position: { lat: 0, lng: 0 }, savedPosition: { lat: 0, lng: 0 }, text: "My exact apartment", savedText: "My exact apartment", onPosition: () => assert.fail(), onAddress: () => assert.fail() })); });
+        await act(async () => { root = create(React.createElement(Harness, { position: { lat: 0, lng: 0 }, savedPosition: { lat: 0, lng: 0 }, text: "My exact apartment", savedText: "My exact apartment", lookupSavedAddress: true, onPosition: () => assert.fail(), onAddress: () => assert.fail() })); });
         await act(async () => { await pause(1600); });
         assert.equal(calls, 0);
+    } finally { await act(async () => root?.unmount()); globalThis.fetch = original; }
+});
+
+it("looks up a legacy saved address with missing coordinates using the full address and preserves its text", async () => {
+    const original = globalThis.fetch, requests = []; let root, selected;
+    globalThis.fetch = async url => {
+        requests.push(new URL(url).searchParams.get("q"));
+        return { ok: true, json: async () => [{ lat: "32.98", lon: "70.58" }] };
+    };
+    function SavedAddress() {
+        const [position, setPosition] = React.useState(null);
+        useAddressLookup({ position, text: "Main Street", savedText: "Main Street", savedPosition: {},
+            searchText: "Main Street, Bannu, Pakistan", lookupSavedAddress: true,
+            onPosition: pin => { selected = pin; setPosition(pin); }, onAddress: () => assert.fail("Saved address must be retained") });
+        return null;
+    }
+    try {
+        await act(async () => { root = create(React.createElement(SavedAddress)); });
+        await act(async () => { await pause(1600); });
+        await act(async () => { await pause(1100); });
+        assert.deepEqual(requests, ["Main Street, Bannu, Pakistan"]);
+        assert.deepEqual(selected, { lat: 32.98, lng: 70.58 });
     } finally { await act(async () => root?.unmount()); globalThis.fetch = original; }
 });
 

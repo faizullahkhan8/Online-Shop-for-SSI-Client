@@ -2,7 +2,7 @@ import { deliveryDistanceKm, isWithinFreeDeliveryRadius } from "../utils/shippin
 import { PageLoading } from "../Components/UI/PageLoading";
 import { useSavedUser } from "../hooks/useSavedUser.js";
 import { useAddressLookup } from "../hooks/useAddressLookup.js";
-import { validPosition, samePosition, savedRecipient, addressFields } from "../utils/location.js";
+import { validPosition, samePosition, savedRecipient, addressFields, hasDeliveryAddressChanged } from "../utils/location.js";
 import { FormField, FieldLabel, FieldControl } from "../UI/FormField";
 import { useState, useEffect, useRef } from "react";
 import { useSelector, useDispatch } from "react-redux";
@@ -53,16 +53,7 @@ const CheckoutPage = () => {
     const { data: settingsData, loading: settingsLoading } = useGetSettings();
 
     const [formData, setFormData] = useState({
-        recipient: {
-            name: user?.name || "",
-            street: user?.addresses?.[0]?.street || "",
-            addressLine2: user?.addresses?.[0]?.addressLine2 || "",
-            city: user?.addresses?.[0]?.city || "",
-            state: user?.addresses?.[0]?.state || "",
-            postalCode: user?.addresses?.[0]?.postalCode || "",
-            country: user?.addresses?.[0]?.country || "",
-            phone: user?.phone || "",
-        },
+        recipient: savedRecipient(user),
         payment: {
             method: "COD",
             ispaid: false,
@@ -76,8 +67,19 @@ const CheckoutPage = () => {
     const [mapPosition, setMapPosition] = useState(() => validPosition(user?.addresses?.[0]));
     const [baseShippingFee, setBaseShippingFee] = useState(0);
     const [advShippingConfig, setAdvShippingConfig] = useState(null);
+    const savedAddress = user?.addresses?.[0];
+    const requiresDeliveryPin = formData.shippingMethod !== "pickup" &&
+        Boolean(advShippingConfig?.calculationMethod === "distance" || advShippingConfig?.freeDeliveryEnabled);
+    const deliveryPin = validPosition(mapPosition);
+    const missingDeliveryPin = requiresDeliveryPin && !deliveryPin;
+    const savedStreet = savedAddress?.street || "";
+    const usingSavedPin = Boolean(deliveryPin && samePosition(deliveryPin, savedAddress) && formData.recipient.street === savedStreet);
+    const searchText = formData.recipient.street === savedStreet
+        ? [savedStreet, formData.recipient.city, formData.recipient.state, formData.recipient.postalCode, formData.recipient.country].filter(Boolean).join(", ")
+        : formData.recipient.street;
     const isFetchingAddress = useAddressLookup({ position: mapPosition, text: formData.recipient.street,
-        savedPosition: user?.addresses?.[0], savedText: user?.addresses?.[0]?.street || "",
+        savedPosition: savedAddress, savedText: savedStreet, searchText,
+        lookupSavedAddress: requiresDeliveryPin,
         onPosition: setMapPosition, onAddress: data => setFormData(prev => ({ ...prev, recipient: { ...prev.recipient, ...addressFields(data) } })) });
 
     const handleChange = (e) => {
@@ -192,8 +194,8 @@ const CheckoutPage = () => {
     useEffect(() => {
         if (!user || hydratedUser.current === user._id) return;
         hydratedUser.current = user._id;
-        setFormData(prev => ({ ...prev, recipient: { ...savedRecipient(user), ...Object.fromEntries(Object.entries(prev.recipient).filter(([, value]) => value !== "" && value != null)) } }));
-        setMapPosition(prev => prev || validPosition(user.addresses?.[0]));
+        setFormData(prev => ({ ...prev, recipient: savedRecipient(user) }));
+        setMapPosition(validPosition(user.addresses?.[0]));
     }, [user]);
 
     useEffect(() => {
@@ -206,33 +208,12 @@ const CheckoutPage = () => {
     const [pendingOrderData, setPendingOrderData] = useState(null);
     const { updateUser } = useUpdateUser();
 
-    // Initialize mapPosition securely from DB
+    // A profile refresh may supply coordinates after the initial address response.
     useEffect(() => {
-        if (!user) return;
-        setMapPosition(prev => {
-            if (prev) return prev;
-            if (validPosition(user.addresses?.[0])) {
-                return { lat: user.addresses[0].lat, lng: user.addresses[0].lng };
-            }
-            return null;
-        });
-    }, [user]);
-
-    const isDifferentLocation = () => {
-        if (!user) return false;
-        const dbAddr = user?.addresses?.[0];
-        if (!dbAddr) return true;
-
-        // Normalize strings to compare
-        const currentStreet = (formData.recipient.street || "").trim();
-        const dbStreet = (dbAddr.street || "").trim();
-
-        if (currentStreet !== dbStreet) return true;
-
-        if (!samePosition(mapPosition, dbAddr)) return true;
-
-        return false;
-    };
+        if (formData.recipient.street === savedStreet && validPosition(savedAddress)) {
+            setMapPosition(prev => validPosition(prev) ? prev : validPosition(savedAddress));
+        }
+    }, [savedAddress, savedStreet, formData.recipient.street]);
 
     const processOrder = async (orderData, savePermanently) => {
         if (!prescriptionAllowed || orderLock.current || !orderData) return;
@@ -299,8 +280,8 @@ const CheckoutPage = () => {
             return;
         }
 
-        if (formData.shippingMethod !== "pickup" && (advShippingConfig?.calculationMethod === "distance" || advShippingConfig?.freeDeliveryEnabled) && !validPosition(mapPosition)) {
-            alert("Choose your delivery location on the map so we can calculate shipping.");
+        if (missingDeliveryPin) {
+            alert(isFetchingAddress ? "Please wait while we locate your delivery address." : "Choose your delivery location on the map so we can calculate shipping.");
             return;
         }
 
@@ -319,8 +300,8 @@ const CheckoutPage = () => {
             userId: user?._id,
             recipient: {
                 ...formData.recipient,
-                lat: mapPosition?.lat,
-                lng: mapPosition?.lng,
+                lat: deliveryPin?.lat,
+                lng: deliveryPin?.lng,
             },
             items: formattedItems,
             taxAmount: Number(formData.taxAmount) || 0,
@@ -334,7 +315,7 @@ const CheckoutPage = () => {
             status: "pending",
         };
 
-        if (user && isDifferentLocation()) {
+        if (user && hasDeliveryAddressChanged(savedAddress, orderData.recipient)) {
             setPendingOrderData(orderData);
             setShowAddressPrompt(true);
         } else {
@@ -364,7 +345,7 @@ const CheckoutPage = () => {
         );
     }
 
-    if (settingsLoading) return <PageLoading variant="form" />;
+    if (settingsLoading || !user) return <PageLoading variant="form" />;
 
     return (
         <div className="bg-gray-50 min-h-[85vh] py-8 lg:py-12">
@@ -421,9 +402,12 @@ const CheckoutPage = () => {
                                     />
 
                                     {/* Map Picker */}
-                                    <details className="md:col-span-2 rounded-xl border border-gray-200 p-3" open={advShippingConfig?.calculationMethod === "distance" || advShippingConfig?.freeDeliveryEnabled || undefined}>
-                                        <summary className="cursor-pointer py-2 text-sm font-semibold text-primary-dark">Choose a delivery pin on the map</summary>
-                                        {advShippingConfig?.freeDeliveryEnabled && <p className="py-2 text-sm text-primary-dark">Free delivery within {advShippingConfig.freeDeliveryRadiusKm ?? 3} km of our store. Select your exact delivery location to check eligibility.</p>}
+                                    <details className="md:col-span-2 rounded-xl border border-gray-200 p-3" open={requiresDeliveryPin && !usingSavedPin || undefined}>
+                                        <summary className="cursor-pointer py-2 text-sm font-semibold text-primary-dark">{usingSavedPin ? "Saved delivery location · Change on map" : deliveryPin ? "Delivery location · Check or change pin" : "Choose a delivery pin on the map"}</summary>
+                                        <p role="status" className="px-1 text-sm text-gray-600">
+                                            {usingSavedPin ? "Shipping uses your saved location." : isFetchingAddress && !deliveryPin ? "Finding your delivery address…" : deliveryPin ? "Check that the pin matches your delivery address." : requiresDeliveryPin ? "We need your exact delivery location to calculate shipping." : ""}
+                                        </p>
+                                        {advShippingConfig?.freeDeliveryEnabled && <p className="py-2 text-sm text-primary-dark">Free delivery within {advShippingConfig.freeDeliveryRadiusKm ?? 3} km of our store.</p>}
                                         <div className="flex flex-col gap-3 pt-3">
                                         <div className="flex items-center justify-between">
                                             <span className="text-sm font-semibold text-gray-600 flex items-center gap-2">
@@ -589,7 +573,7 @@ const CheckoutPage = () => {
                                 </div>
                                 <div className="flex justify-between text-sm font-bold text-gray-400">
                                     <span>Shipping</span>
-                                    <span className="text-white">Rs {Number(formData.shippingFee || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                                    <span className="text-white">{missingDeliveryPin ? (isFetchingAddress ? "Calculating…" : "Location required") : `Rs ${Number(formData.shippingFee || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}`}</span>
                                 </div>
 
                                 <div className="flex justify-between items-end pt-4 border-t border-gray-700/50 mt-2">
@@ -597,7 +581,7 @@ const CheckoutPage = () => {
                                         Grand Total
                                     </span>
                                     <span className="text-2xl font-black text-primary-light">
-                                        Rs {((totalAmount || 0) + (Number(formData.taxAmount) || 0) + (Number(formData.shippingFee) || 0)).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                                        {missingDeliveryPin ? "Pending shipping" : `Rs ${((totalAmount || 0) + (Number(formData.taxAmount) || 0) + (Number(formData.shippingFee) || 0)).toLocaleString(undefined, { minimumFractionDigits: 2 })}`}
                                     </span>
                                 </div>
                             </div>
@@ -607,7 +591,7 @@ const CheckoutPage = () => {
                             <button
                                 type="submit"
                                 form="checkout-form"
-                                disabled={isLoading || !prescriptionAllowed}
+                                disabled={isLoading || !prescriptionAllowed || missingDeliveryPin}
                                 className="w-full bg-primary text-white py-4 rounded-xl font-black text-sm uppercase tracking-widest flex items-center justify-center gap-2 hover:bg-primary-dark transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-lg hover:shadow-xl hover:-translate-y-0.5 cursor-pointer"
                             >
                                 {isLoading ? (

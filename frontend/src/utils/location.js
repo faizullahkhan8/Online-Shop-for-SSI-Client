@@ -7,10 +7,21 @@ export const samePosition = (a, b) => {
     const first = validPosition(a), second = validPosition(b);
     return first && second ? Math.abs(first.lat - second.lat) < 0.000001 && Math.abs(first.lng - second.lng) < 0.000001 : !first && !second;
 };
+const addressFieldNames = ["street", "addressLine2", "city", "state", "postalCode", "country"];
+
+export function hasDeliveryAddressChanged(savedAddress, recipient) {
+    if (!savedAddress) return true;
+    const normalize = value => String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+    if (addressFieldNames.some(field => normalize(savedAddress[field]) !== normalize(recipient[field]))) return true;
+
+    // Resolving a missing pin for the existing address does not create a new address.
+    return Boolean(validPosition(savedAddress) && validPosition(recipient) && !samePosition(savedAddress, recipient));
+}
+
 export function savedRecipient(user) {
     const address = user?.addresses?.[0] || {};
     return { name: user?.name || "", phone: user?.phone || "",
-        ...Object.fromEntries(["street", "addressLine2", "city", "state", "postalCode", "country"].map(key => [key, address[key] || ""])),
+        ...Object.fromEntries(addressFieldNames.map(key => [key, address[key] || ""])),
         ...(validPosition(address) || { lat: undefined, lng: undefined }) };
 }
 export function addressFields(data) {
