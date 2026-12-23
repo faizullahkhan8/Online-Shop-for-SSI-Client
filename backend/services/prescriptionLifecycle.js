@@ -2,9 +2,10 @@ import { getLocalPrescriptionModel } from "../config/localDb.js";
 import { ErrorResponse } from "../utils/ErrorResponse.js";
 import { prepareBusinessRecords, recordEvent } from "./businessRecords.js";
 import { enqueueNotification } from "./notificationOutbox.js";
+import { prescriptionRoles } from "../utils/staffRoles.js";
 
 export async function changePrescription(id, actor, data) {
-    if (actor.role !== "admin") throw new ErrorResponse("Not authorized", 403);
+    if (!prescriptionRoles.includes(actor.role)) throw new ErrorResponse("Not authorized", 403);
     const Model = getLocalPrescriptionModel();
     await prepareBusinessRecords();
     return Model.db.transaction(async session => {
@@ -32,7 +33,9 @@ export async function changePrescription(id, actor, data) {
         await prescription.save({ session });
         const key = `prescription:${id}:${prescription.history.length}`;
         await recordEvent(session, { key, aggregate: "prescription", recordId: prescription._id, actor: actor._id, action, reason, details: { from, to: data.status } });
-        await enqueueNotification(session, { key, sourceType: "prescription", sourceId: prescription._id, eventName: "PRESCRIPTION_UPDATE", phone: prescription.phone, payload: { name: prescription.name, status: data.status } });
+        await enqueueNotification(session, { key, sourceType: "prescription", sourceId: prescription._id,
+            eventName: "PRESCRIPTION_UPDATE", ruleEvent: `PRESCRIPTION_${data.status.toUpperCase()}`,
+            phone: prescription.phone, userId: prescription.userId, payload: { name: prescription.name, status: data.status } });
         return { prescription, changed: true };
     });
 }

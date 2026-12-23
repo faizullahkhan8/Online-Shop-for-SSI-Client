@@ -185,7 +185,7 @@ export async function searchAdminProducts(query) {
     return { success: true, products, totalProducts, totalPages: Math.ceil(totalProducts / limit), currentPage: page };
 }
 
-export async function searchCatalog(query, { archived = false, storefront = false, productIds = null, preserveProductOrder = false, prescriptionRequired, exactCategoryId } = {}) {
+export async function searchCatalog(query, { archived = false, storefront = false, productIds = null, preserveProductOrder = false, prescriptionRequired, exactCategoryId, reviewPrescriptions = false } = {}) {
     const f = parseCatalogQuery(query);
     const collection = storefront ? scalar(query.collection, "collection") : "";
     if (collection && productIds === null) {
@@ -206,6 +206,7 @@ export async function searchCatalog(query, { archived = false, storefront = fals
         ? await getLocalCategoryModel().find({}).select("name parentId isActive").lean()
         : [];
     const base = archived ? { isArchived: true } : { isArchived: { $ne: true } };
+    if (reviewPrescriptions) base.requiresPrescription = null;
     if (f.productType) base.productType = f.productType;
     if (typeof prescriptionRequired === "boolean") base.requiresPrescription = prescriptionRequired;
     if (exactCategoryId) base.category = new Types.ObjectId(exactCategoryId);

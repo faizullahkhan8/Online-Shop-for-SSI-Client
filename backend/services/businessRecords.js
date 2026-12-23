@@ -18,7 +18,9 @@ const outboxSchema = new Schema({
     encryptedPayload: { type: String, required: true, select: false },
     status: { type: String, enum: ["pending", "processing", "accepted", "blocked", "unknown"], default: "pending" },
     attempts: { type: Number, default: 0 }, leaseUntil: Date,
-    provider: String, messageId: String, errorCode: String,
+    channel: String, sender: String, provider: String, messageId: String, errorCode: String,
+    step: { type: Number, default: 0 },
+    deliveries: [{ _id: false, channel: String, sender: String, provider: String, status: String, errorCode: String, at: Date }],
     history: [{ actor: Schema.Types.ObjectId, action: String, reason: String, reference: String, at: Date }],
 }, { timestamps: true });
 outboxSchema.index({ status: 1, createdAt: 1 });

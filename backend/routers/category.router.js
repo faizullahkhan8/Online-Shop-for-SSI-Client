@@ -3,7 +3,7 @@ import { authorize, isAuth } from "../middlewares/auth.middleware.js";
 import {
     handleOptionalBackgroundRemoval,
     upload,
-    imagekitUpload,
+    imagekitUploadTo,
 } from "../middlewares/multer.middleware.js";
 import {
     createCategory,
@@ -21,7 +21,7 @@ router.post(
     isAuth,
     authorize(["admin"]),
     upload.single("image"),
-    imagekitUpload,
+    imagekitUploadTo("/categories"),
     createCategory
 );
 router.get("/all", getAllCategories);
@@ -33,7 +33,7 @@ router.patch(
     isAuth,
     authorize(["admin"]),
     upload.single("image"),
-    imagekitUpload,
+    imagekitUploadTo("/categories"),
     updateCategory
 );
 

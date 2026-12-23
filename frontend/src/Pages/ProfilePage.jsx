@@ -5,8 +5,10 @@ import { validPosition, addressFields } from "../utils/location.js";
 import { FormField, FieldLabel, FieldControl } from "../UI/FormField";
 import { useEffect, useState, useRef } from "react";
 import { useDispatch } from "react-redux";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { loginSuccess, logout } from "../store/slices/authSlice";
 import { useUpdateUser, useLogoutUser } from "../api/hooks/user.api";
+import apiClient from "../api/apiClient";
 import {
     Clock,
     MapPin,
@@ -18,9 +20,20 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 import { toast } from "react-toastify";
 import LocationPicker from "../Components/LocationPicker.jsx";
+import ProfileEmailVerification from "../Components/ProfileEmailVerification.jsx";
+import PromotionPreferences from "../Components/PromotionPreferences.jsx";
 
 const ProfilePage = () => {
     const user = useSavedUser();
+    const email = user?.email;
+    const accountEmail = email && !email.toLowerCase().endsWith("@user.medicare.com") ? email : "";
+    const queryClient = useQueryClient();
+    const emailStatusKey = ["profile-email", user?._id];
+    const emailStatus = useQuery({
+        queryKey: emailStatusKey,
+        queryFn: async () => (await apiClient.get("/users/profile-email")).data,
+        enabled: Boolean(user?._id && accountEmail),
+    });
     const [userData, setUserData] = useState(null);
     const dispatch = useDispatch();
     const navigate = useNavigate();
@@ -97,15 +110,17 @@ const ProfilePage = () => {
                     <h1 className="text-4xl md:text-5xl font-bold text-primary mb-3">
                         {user?.name || "Guest User"}
                     </h1>
-                    <div className="flex items-center gap-4">
-                        <h2 className="text-2xl md:text-3xl font-medium text-primary">
-                            {user?.phone || "No phone added"}
-                        </h2>
-                        {user?.phone && (
-                            <span className="bg-primary text-white text-xs font-bold px-4 py-1.5 rounded-full uppercase tracking-wider">
-                                Verified
-                            </span>
-                        )}
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                        <p className="min-w-0 max-w-full wrap-anywhere text-lg font-medium text-primary md:text-xl">
+                            {accountEmail || "No email added"}
+                        </p>
+                        <span role="status">
+                            {accountEmail && emailStatus.data?.verified && (
+                                <span className="inline-block rounded-full bg-primary px-4 py-1.5 text-xs font-bold text-white">
+                                    Email verified
+                                </span>
+                            )}
+                        </span>
                     </div>
                 </div>
 
@@ -149,13 +164,17 @@ const ProfilePage = () => {
                             value={userData?.name}
                             onChange={handleChange}
                         />
-                        <DVAGOInput
-                            label="Email"
-                            name="email"
-                            value={userData?.email}
-                            onChange={handleChange}
-                            disabled
-                        />
+                        <div className="space-y-2">
+                            <DVAGOInput label="Email" name="email" value={userData?.email} disabled />
+                            {accountEmail && (
+                                <ProfileEmailVerification
+                                    key={user._id}
+                                    userId={user._id}
+                                    query={emailStatus}
+                                    onVerified={() => queryClient.setQueryData(emailStatusKey, data => ({ ...data, verified: true }))}
+                                />
+                            )}
+                        </div>
                     </div>
 
                     <div id="address-section" className="pt-8 border-t border-gray-100">
@@ -245,6 +264,7 @@ const ProfilePage = () => {
                         </button>
                     </div>
                 </form>
+                <PromotionPreferences userId={userData._id} />
 
             </div>
         </div>

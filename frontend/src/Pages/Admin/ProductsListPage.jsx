@@ -1,3 +1,4 @@
+import { usePendingActions } from "../../hooks/usePendingActions";
 import StockAdjustmentModal from "../../Components/Admin/StockAdjustmentModal";
 import { toast } from "react-toastify";
 import Skeleton from "../../Components/UI/Skeleton";
@@ -12,6 +13,7 @@ import { useGetAllCategories } from "../../api/hooks/category.api.js";
 import { useCallback, useEffect, useState, useRef } from "react";
 import { useDebouncedSearch, useSlowSearch } from "../../hooks/useCatalogSearch";
 import { ChevronLeft, ChevronRight, Edit, PackageOpen, Trash, PackagePlus, Search, X } from "lucide-react";
+import { useSelector } from "react-redux";
 import { Link, useSearchParams } from "react-router-dom";
 import DeleteDialog from "../../UI/DialogBox.jsx";
 import Pagination from "../../Components/Pagination.jsx";
@@ -43,8 +45,9 @@ function formatPrice({ min, max } = {}) {
 
 const ProductList = () => {
     const [searchParams, setSearchParams] = useSearchParams();
-    const archived = searchParams.get("archived") === "1";
-    const prescriptionReview = !archived && searchParams.get("prescriptionReview") === "1";
+    const isAdmin = useSelector(state => state.auth.user?.role === "admin");
+    const archived = isAdmin && searchParams.get("archived") === "1";
+    const prescriptionReview = isAdmin && !archived && searchParams.get("prescriptionReview") === "1";
     const search = (searchParams.get("search") || "").slice(0, 250).trim();
     const categoryParam = searchParams.get("category") || "";
     const category = /^[a-f0-9]{24}$/i.test(categoryParam) ? categoryParam.toLowerCase() : "";
@@ -59,10 +62,10 @@ const ProductList = () => {
     if (searchInput.applied !== search) setSearchInput({ applied: search, value: search });
     const searchText = searchInput.applied === search ? searchInput.value : search;
     const [stockProductId, setStockProductId] = useState(null);
-    const { restoreProduct, loading: restoring } = useRestoreProduct();
-    const restoreLock = useRef(false);
+    const { restoreProduct } = useRestoreProduct();
     const requestedPage = Number(searchParams.get("page") || 1);
     const page = requestedPage > 0 && Number.isSafeInteger(requestedPage) && Number.isSafeInteger((requestedPage - 1) * PAGE_SIZE) ? requestedPage : 1;
+    const { pending, run, isLocked } = usePendingActions();
 
     const {
         data: productsData,
@@ -143,29 +146,28 @@ const ProductList = () => {
         });
     };
 
-    const { deleteProduct, loading: deleteProductLoading } = useDeleteProduct();
+    const { deleteProduct } = useDeleteProduct();
 
     const [productState, setProductState] = useState({
         type: "",
         data: null,
     });
 
-    const handleDelete = async () => {
+    const handleDelete = () => run("product", "archive", async () => {
+        if (!productState.data?._id) return;
         const response = await deleteProduct(productState.data._id);
         if (response?.success) {
             setProductState({ type: "", data: null });
         }
-    };
+    });
 
-    const handleRestore = async () => {
-        if (restoreLock.current || productState.type !== "restore" || !productState.data?._id) return;
-        restoreLock.current = true;
+    const handleRestore = () => run("product", "restore", async () => {
+        if (productState.type !== "restore" || !productState.data?._id) return;
         try {
             const result = await restoreProduct(productState.data._id);
             if (result?.success) setProductState({ type: "", data: null });
         } catch { /* The API hook reports the error; retain the confirmation for retry. */ }
-        finally { restoreLock.current = false; }
-    };
+    });
     const isRestore = productState.type === "restore";
 
     return (
@@ -173,13 +175,14 @@ const ProductList = () => {
             <StockAdjustmentModal productId={stockProductId} onClose={() => setStockProductId(null)} onAdjusted={() => { setStockProductId(null); toast.success("Stock adjustment recorded."); }} />
             <DeleteDialog
                 isOpen={productState.type === "delete" || isRestore}
-                onClose={() => { if (!restoring && !restoreLock.current && !deleteProductLoading) setProductState({ type: "", data: null }); }}
+                onClose={() => { if (!isLocked("product")) setProductState({ type: "", data: null }); }}
                 onConfirm={isRestore ? handleRestore : handleDelete}
                 title={isRestore ? "Restore Product" : "Archive Product"}
                 confirmLabel={isRestore ? "Restore product" : "Archive product"}
                 tone={isRestore ? "positive" : "danger"}
                 message={isRestore ? `Restore "${productState.data?.name || "this product"}" to the store? Its stock and order history will be preserved.` : "Archive this product from the store? Existing orders and stock history will be preserved."}
-                loading={isRestore ? restoring : deleteProductLoading}
+                loading={Boolean(pending.product)}
+                pendingLabel={isRestore ? "Restoring…" : "Archiving…"}
             />
 
             {/* Header */}
@@ -324,7 +327,7 @@ const ProductList = () => {
                                             </div>
                                         </td>
                                         <td className="px-6 py-4 text-right flex gap-2 justify-end">
-                                            <Link
+                                            {isAdmin && <Link
                                                 to={`/admin-dashboard/products/${product._id}/edit`}
                                                 aria-label={`Edit ${product.name}`}
                                                 className="flex items-center gap-2.5 px-4 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors"
@@ -333,10 +336,10 @@ const ProductList = () => {
                                                     size={16}
                                                     className="text-primary hover:text-primary-dark transition-colors"
                                                 />
-                                            </Link>
+                                            </Link>}
                                             {!archived && <button type="button" onClick={() => setStockProductId(product._id)} aria-label={`Adjust stock for ${product.name}`} className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-primary-dark hover:bg-primary-pale"><PackagePlus size={17} aria-hidden="true" />Adjust stock</button>}
-                                            {archived && <button disabled={restoring} onClick={() => setProductState({ type: "restore", data: product })} className="rounded-lg border px-3 py-2 text-sm">Restore</button>}
-                                            <button disabled={archived} aria-label="Archive product"
+                                            {archived && <button disabled={Boolean(pending.product)} onClick={() => setProductState({ type: "restore", data: product })} className="rounded-lg border px-3 py-2 text-sm">Restore</button>}
+                                            {isAdmin && <button disabled={archived} aria-label="Archive product"
                                                 onClick={() => {
                                                     setProductState({
                                                         type: "delete",
@@ -346,7 +349,7 @@ const ProductList = () => {
                                                 className="flex items-center gap-2.5 px-4 py-2.5 text-sm font-medium text-red-600 hover:bg-red-50 transition-colors"
                                             >
                                                 <Trash size={16} />
-                                            </button>
+                                            </button>}
                                         </td>
                                     </tr>
                                 ))

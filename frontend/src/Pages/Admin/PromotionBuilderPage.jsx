@@ -1,3 +1,4 @@
+import { getImageUrl } from "../../utils/imageHelper";
 import { PageLoading } from "../../Components/UI/PageLoading";
 import { FormField, FieldLabel, FieldControl } from "../../UI/FormField";
 import { useState } from "react";
@@ -331,7 +332,7 @@ const PromotionForm = ({ promotion }) => {
                                         <div className="flex items-center gap-2 overflow-hidden min-w-0">
                                             <div className="w-10 h-10 shrink-0 bg-white rounded-lg p-1 border border-gray-200">
                                                 <img
-                                                    src={`${import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT}/${p.image}`}
+                                                    src={getImageUrl(p.image, "product")}
                                                     className="w-full h-full object-contain"
                                                     alt={p.name}
                                                 />

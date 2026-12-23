@@ -193,7 +193,7 @@ const HomePage = ({ previewSections = null, activePreviewIdx = null }) => {
         });
     };
 
-    if (!previewSections && (homePageLoading || productsLoading)) return <PageLoading variant="home" />;
+    if (!previewSections && homePageLoading) return <PageLoading variant="home" />;
     if (!previewSections && homePageError) return <QueryError message="Could not load store" />;
     return (
         <div className="bg-gray-50 min-h-screen text-gray-900 antialiased">

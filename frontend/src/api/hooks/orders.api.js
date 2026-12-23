@@ -3,12 +3,15 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ORDER_ROUTES } from "../routes";
 import apiClient from "../apiClient.js";
 import { toast } from "react-toastify";
+import { useSelector } from "react-redux";
+import { refreshReturnQueries } from "../../hooks/useReturnUpdates";
 
-export const useGetUnreadOrdersCount = () => {
+export const useGetUnreadOrdersCount = (enabled = true) => {
     const queryClient = useQueryClient();
 
     const { data, isLoading: loading, error } = useQuery({
         queryKey: ["unread-orders-count"],
+        enabled,
         queryFn: async () => {
             const res = await apiClient.get("/orders/unread-count");
             return res.data;
@@ -119,8 +122,9 @@ const mapOrderPage = data => ({
 });
 
 export const useGetAllOrder = ({ page = 1, status } = {}) => {
+    const user = useSelector(state => state.auth.user);
     const { data, isLoading: loading, error, refetch } = useQuery({
-        queryKey: ["orders", "list", page, status],
+        queryKey: ["orders", "list", user?._id, user?.role, page, status],
         queryFn: async ({ signal }) => (await apiClient.get(ORDER_ROUTES.GET_ALL, {
             params: { page, status, view: "summary" }, signal,
         })).data,
@@ -130,9 +134,10 @@ export const useGetAllOrder = ({ page = 1, status } = {}) => {
 };
 
 export const useGetUserOrders = ({ page = 1, limit = 20, enabled = true } = {}) => {
+    const userId = useSelector(state => state.auth.user?._id);
     const { data, isLoading: loading, error, refetch } = useQuery({
-        queryKey: ["my-orders", page, limit],
-        enabled,
+        queryKey: ["my-orders", userId, page, limit],
+        enabled: enabled && Boolean(userId),
         queryFn: async ({ signal }) => (await apiClient.get(ORDER_ROUTES.MY_ORDERS, {
             params: { page, limit, view: "summary" }, signal,
         })).data,
@@ -191,6 +196,27 @@ export const useGetOrderById = (defaultId = null) => {
     return { getOrderById, loading, data, error };
 };
 
+async function syncUpdatedOrder(client, orderId, data) {
+    if (!data?.order) return;
+    const key = ["orders", orderId];
+    await client.cancelQueries({ queryKey: key, exact: true });
+    const order = data.order;
+    client.setQueryData(key, { ...data, order: {
+        ...order, id: order._id, date: order.createdAt,
+        totalAmount: order.grandTotal ?? order.totalAmount,
+    } });
+    client.invalidateQueries({ queryKey: ["orders"] });
+    client.invalidateQueries({ queryKey: ["my-orders"] });
+}
+
+async function refreshUnconfirmedOrder(client, orderId, error) {
+    if (error.response && error.response.status !== 409 && error.response.status < 500) return;
+    await Promise.all([
+        client.invalidateQueries({ queryKey: ["orders", orderId], exact: true }),
+        client.invalidateQueries({ queryKey: ["my-orders"] }),
+    ]);
+}
+
 export const useUpdateOrderStatus = () => {
     const queryClient = useQueryClient();
 
@@ -199,17 +225,11 @@ export const useUpdateOrderStatus = () => {
             const response = await apiClient.patch(`${ORDER_ROUTES.UPDATE}/${orderId}`, { status });
             return response.data;
         },
-        onSuccess: (data, variables) => {
-            if (data) {
-                queryClient.invalidateQueries({ queryKey: ["orders"] });
-                queryClient.invalidateQueries({ queryKey: ["my-orders"] });
-                queryClient.invalidateQueries({ queryKey: ["orders", variables.orderId] });
-            }
-        },
-        onError: (error) => {
+        onSuccess: (data, { orderId }) => syncUpdatedOrder(queryClient, orderId, data),
+        onError: async (error, { orderId }) => {
             const errorMessage = error.response?.data?.message || "Something went wrong. try again!";
             toast.error(errorMessage);
-            console.log("Error in update order status: ", error.message);
+            await refreshUnconfirmedOrder(queryClient, orderId, error);
         }
     });
 
@@ -232,17 +252,11 @@ export const useUpdatePaymentStatus = () => {
             const response = await apiClient.patch(`${ORDER_ROUTES.UPDATE_PAYMENT || "/orders/payment"}/${orderId}`, { ispaid, reference });
             return response.data;
         },
-        onSuccess: (data, variables) => {
-            if (data) {
-                queryClient.invalidateQueries({ queryKey: ["orders"] });
-                queryClient.invalidateQueries({ queryKey: ["my-orders"] });
-                queryClient.invalidateQueries({ queryKey: ["orders", variables.orderId] });
-            }
-        },
-        onError: (error) => {
+        onSuccess: (data, { orderId }) => syncUpdatedOrder(queryClient, orderId, data),
+        onError: async (error, { orderId }) => {
             const errorMessage = error.response?.data?.message || "Something went wrong. try again!";
             toast.error(errorMessage);
-            console.log("Error in update payment status: ", error.message);
+            await refreshUnconfirmedOrder(queryClient, orderId, error);
         }
     });
 
@@ -271,10 +285,10 @@ export const useDeleteOrder = () => {
                 queryClient.invalidateQueries({ queryKey: ["my-orders"] });
             }
         },
-        onError: (error) => {
+        onError: async (error, orderId) => {
             const errorMessage = error.response?.data?.message || "Something went wrong. try again!";
             toast.error(errorMessage);
-            console.log("Error in delete order: ", error.message);
+            await refreshUnconfirmedOrder(queryClient, orderId, error);
         }
     });
 
@@ -306,18 +320,14 @@ export const useCancelOrderItem = () => {
             }
             return response.data;
         },
-        onSuccess: (data, variables) => {
-            if (data) {
-                toast.success("Order item cancelled successfully.");
-                queryClient.invalidateQueries({ queryKey: ["orders"] });
-                queryClient.invalidateQueries({ queryKey: ["my-orders"] });
-                queryClient.invalidateQueries({ queryKey: ["orders", variables.orderId] });
-            }
+        onSuccess: (data, { orderId }) => {
+            if (data?.success) toast.success("Order item cancelled successfully.");
+            return syncUpdatedOrder(queryClient, orderId, data);
         },
-        onError: (error) => {
+        onError: async (error, { orderId }) => {
             const errorMessage = error.response?.data?.message || "Something went wrong. Try again!";
             toast.error(errorMessage);
-            console.log("Error in cancel order item:", error.message);
+            await refreshUnconfirmedOrder(queryClient, orderId, error);
         }
     });
 
@@ -349,18 +359,14 @@ export const useCancelOrder = () => {
             }
             return response.data;
         },
-        onSuccess: (data, variables) => {
-            if (data) {
-                toast.success("Order cancelled successfully.");
-                queryClient.invalidateQueries({ queryKey: ["orders"] });
-                queryClient.invalidateQueries({ queryKey: ["my-orders"] });
-                queryClient.invalidateQueries({ queryKey: ["orders", variables.orderId] });
-            }
+        onSuccess: (data, { orderId }) => {
+            if (data?.success) toast.success("Order cancelled successfully.");
+            return syncUpdatedOrder(queryClient, orderId, data);
         },
-        onError: (error) => {
+        onError: async (error, { orderId }) => {
             const errorMessage = error.response?.data?.message || "Something went wrong. Try again!";
             toast.error(errorMessage);
-            console.log("Error in cancel order:", error.message);
+            await refreshUnconfirmedOrder(queryClient, orderId, error);
         }
     });
 
@@ -378,13 +384,16 @@ export const useCancelOrder = () => {
 export const useRecordRefund = () => {
     const queryClient = useQueryClient();
     const mutation = useMutation({
-        mutationFn: async ({ orderId, amount, reference }) => (await apiClient.post(`/orders/${orderId}/refunds`, { amount, reference })).data,
-        onSuccess: () => {
+        mutationFn: async ({ orderId, amount, reference, returnRequestId }) => (await apiClient.post(`/orders/${orderId}/refunds`, { amount, reference, returnRequestId })).data,
+        onSuccess: async (data, { orderId }) => {
             toast.success("Refund recorded.");
-            queryClient.invalidateQueries({ queryKey: ["orders"] });
-            queryClient.invalidateQueries({ queryKey: ["my-orders"] });
+            await syncUpdatedOrder(queryClient, orderId, data);
+            await refreshReturnQueries(queryClient, orderId);
         },
-        onError: error => toast.error(error.response?.data?.message || "Unable to record refund."),
+        onError: async (error, { orderId }) => {
+            toast.error(error.response?.data?.message || "Unable to record refund.");
+            await refreshUnconfirmedOrder(queryClient, orderId, error);
+        },
     });
     return { recordRefund: async values => { try { return await mutation.mutateAsync(values); } catch { return undefined; } }, loading: mutation.isPending };
 };

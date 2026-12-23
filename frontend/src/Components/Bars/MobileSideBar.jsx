@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 import { useRef } from "react";
 import { useDialog } from "../../hooks/useDialog";
+import { dashboardRoles } from "../../utils/staffAccess";
 import {
     X,
     Home,
@@ -189,7 +190,7 @@ const MobileSideBar = ({
                             Explore
                         </p>
                         <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-                            {user?.role === "admin" && (
+                            {dashboardRoles.includes(user?.role) && (
                                 <NavItem
                                     setIsMenuOpen={setIsMenuOpen}
                                     to="/admin-dashboard"

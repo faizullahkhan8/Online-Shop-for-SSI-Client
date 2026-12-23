@@ -107,7 +107,7 @@ connectToDB().then(() => startNotificationWorker()).catch((err) =>
 );
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => {
+server.listen(PORT, process.env.BIND_HOST || undefined, () => {
     console.log(`Server and Socket.io running on port ${PORT}`);
 });
 

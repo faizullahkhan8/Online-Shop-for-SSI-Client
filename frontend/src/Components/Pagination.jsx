@@ -1,6 +1,6 @@
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from "lucide-react";
 
-const Pagination = ({ currentPage = 1, totalPages = 1, onPageChange, disabled = false }) => {
+const Pagination = ({ currentPage = 1, totalPages = 1, onPageChange, disabled = false, compact = false }) => {
     totalPages = Math.max(1, Math.floor(Number(totalPages) || 1));
     currentPage = Math.min(totalPages, Math.max(1, Math.floor(Number(currentPage) || 1)));
     if (totalPages <= 1) return null;
@@ -33,14 +33,14 @@ const Pagination = ({ currentPage = 1, totalPages = 1, onPageChange, disabled = 
 
     return (
         <nav aria-label="Pagination" className="flex justify-center items-center gap-1.5 mt-10">
-            <button
+            {!compact && <button
                 onClick={() => onPageChange?.(1)}
                 disabled={disabled || currentPage === 1}
                 className="w-11 h-11 rounded-xl flex items-center justify-center text-gray-400 hover:text-primary hover:bg-primary-pale disabled:opacity-30 disabled:cursor-not-allowed transition-all"
                 aria-label="First page"
             >
                 <ChevronsLeft size={16} />
-            </button>
+            </button>}
             <button
                 onClick={() => onPageChange?.(Math.max(1, currentPage - 1))}
                 disabled={disabled || currentPage === 1}
@@ -50,7 +50,7 @@ const Pagination = ({ currentPage = 1, totalPages = 1, onPageChange, disabled = 
                 <ChevronLeft size={16} />
             </button>
 
-            {getPageNumbers().map((page, idx) =>
+            {compact ? <span role="status" className="px-3 text-sm text-gray-700">Page {currentPage} of {totalPages}</span> : getPageNumbers().map((page, idx) =>
                 page === "..." ? (
                     <span key={`ellipsis-${idx}`} className="w-11 h-11 flex items-center justify-center text-gray-400 text-sm">
                         ...
@@ -81,14 +81,14 @@ const Pagination = ({ currentPage = 1, totalPages = 1, onPageChange, disabled = 
             >
                 <ChevronRight size={16} />
             </button>
-            <button
+            {!compact && <button
                 onClick={() => onPageChange?.(totalPages)}
                 disabled={disabled || currentPage === totalPages}
                 className="w-11 h-11 rounded-xl flex items-center justify-center text-gray-400 hover:text-primary hover:bg-primary-pale disabled:opacity-30 disabled:cursor-not-allowed transition-all"
                 aria-label="Last page"
             >
                 <ChevronsRight size={16} />
-            </button>
+            </button>}
         </nav>
     );
 };

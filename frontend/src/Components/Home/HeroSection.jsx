@@ -1,3 +1,4 @@
+import { getImageUrl } from "../../utils/imageHelper";
 import { useState, useEffect } from "react";
 import { Loader2, ChevronLeft, ChevronRight } from "lucide-react";
 import { useGetHeroSlides } from "../../api/hooks/hero.api.js";
@@ -40,7 +41,7 @@ const HeroSection = () => {
                         }`}
                     >
                         <img
-                            src={`${import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT}/${slide.image}`}
+                            src={getImageUrl(slide.image, "carousel")}
                             alt={slide.headline || `Banner ${idx + 1}`}
                             className="w-full h-full object-cover object-center"
                         />

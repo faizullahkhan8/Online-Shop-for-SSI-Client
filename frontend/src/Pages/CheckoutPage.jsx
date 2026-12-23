@@ -43,6 +43,7 @@ const CheckoutPage = () => {
     const { placeOrder } = usePlaceOrder();
     const orderLock = useRef(false);
     const [orderStage, setOrderStage] = useState("");
+    const [submissionError, setSubmissionError] = useState("");
     const isLoading = Boolean(orderStage);
     const prescriptionItems = items.filter(item => /^[0-9a-f]{24}$/i.test(item._id)).map(item => ({
         product: item._id, variantId: item.variantId, quantity: item.quantity,
@@ -182,7 +183,7 @@ const CheckoutPage = () => {
             }
         }
 
-        if (isWithinFreeDeliveryRadius(advShippingConfig, mapPosition)) calculatedFee = 0;
+        if (isWithinFreeDeliveryRadius(advShippingConfig, { ...mapPosition, city: formData.recipient.city })) calculatedFee = 0;
 
         // Only update if it actually changed to prevent infinite loops
         if (Math.round(calculatedFee) !== Math.round(formData.shippingFee)) {
@@ -218,6 +219,7 @@ const CheckoutPage = () => {
     const processOrder = async (orderData, savePermanently) => {
         if (!prescriptionAllowed || orderLock.current || !orderData) return;
         orderLock.current = true;
+        setSubmissionError("");
         setOrderStage(savePermanently ? "Saving address..." : "Placing order...");
         try {
             if (savePermanently && user) {
@@ -241,7 +243,10 @@ const CheckoutPage = () => {
                 const updateFormData = new FormData();
                 updateFormData.append("data", JSON.stringify(updatedUser));
                 const res = await updateUser({ userId: user._id, user: updateFormData });
-                if (!res?.success || !res?.user) return;
+                if (!res?.success || !res?.user) {
+                    setSubmissionError("Address could not be saved. Try again or use it just for this order.");
+                    return;
+                }
                 dispatch(loginSuccess(res.user));
             }
 
@@ -252,18 +257,21 @@ const CheckoutPage = () => {
                 },
             });
             if (response?.success && response?.order?._id) {
+                setShowAddressPrompt(false);
                 dispatch(consumeCheckoutItems({ items: orderData.items }));
 
                 navigate("/orders/success", {
                     state: { orderId: response.order._id },
                 });
+            } else {
+                void prescription.refetch();
+                setSubmissionError("Order placement could not be confirmed. Check My Orders before retrying the same checkout.");
             }
         } catch (error) {
-            console.error("Order submission failed:", error.message);
+            setSubmissionError("Checkout could not be completed. Check My Orders before retrying the same checkout.");
         } finally {
             orderLock.current = false;
             setOrderStage("");
-            setShowAddressPrompt(false);
         }
     };
 
@@ -588,6 +596,7 @@ const CheckoutPage = () => {
 
                             <CheckoutPrescriptionNotice key={JSON.stringify(prescriptionItems)}
                                 status={prescription} upload={uploadPrescription} items={prescriptionItems} userId={user?._id} />
+                            {!showAddressPrompt && submissionError && <p role="alert" className="mb-3 text-sm text-red-200">{submissionError}</p>}
                             <button
                                 type="submit"
                                 form="checkout-form"
@@ -595,7 +604,7 @@ const CheckoutPage = () => {
                                 className="w-full bg-primary text-white py-4 rounded-xl font-black text-sm uppercase tracking-widest flex items-center justify-center gap-2 hover:bg-primary-dark transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-lg hover:shadow-xl hover:-translate-y-0.5 cursor-pointer"
                             >
                                 {isLoading ? (
-                                    <><Loader2 className="animate-spin" size={18} /> Processing...</>
+                                    <><Loader2 className="motion-safe:animate-spin" size={18} /> {orderStage}</>
                                 ) : (
                                     "Place Order"
                                 )}
@@ -623,6 +632,8 @@ const CheckoutPage = () => {
                         <p className="text-sm font-bold text-gray-500 mb-8">
                             You've entered a delivery address that is different from your saved profile. Would you like to save this new address permanently?
                         </p>
+                        {orderStage && <p role="status" className="mb-3 font-semibold text-primary-dark">{orderStage}</p>}
+                        {submissionError && <p role="alert" className="mb-3 text-sm text-red-800">{submissionError}</p>}
                         <div className="flex flex-col gap-3">
                             <button
                                 onClick={() => processOrder(pendingOrderData, true)}
@@ -650,21 +661,7 @@ const CheckoutPage = () => {
                 </div>
             )}
 
-            {/* Full Screen Loading Overlay */}
-            {isLoading && (
-                <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm animate-in fade-in duration-300">
-                    <div className="bg-white rounded-3xl p-8 max-w-sm w-full shadow-2xl flex flex-col items-center text-center animate-in zoom-in duration-300">
-                        <div className="w-16 h-16 bg-primary-pale rounded-full flex items-center justify-center mb-6 relative">
-                            <div className="absolute inset-0 rounded-full border-4 border-primary/20 animate-ping" />
-                            <Loader2 className="text-primary animate-spin relative z-10" size={32} />
-                        </div>
-                        <h2 className="text-xl font-black text-gray-900 mb-2">Processing Order</h2>
-                        <p className="text-sm font-bold text-gray-500 animate-pulse">
-                            {orderStage}
-                        </p>
-                    </div>
-                </div>
-            )}
+            <p role="status" className="sr-only">{orderStage}</p>
         </div>
     );
 };

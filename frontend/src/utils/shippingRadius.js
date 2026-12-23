@@ -1,5 +1,8 @@
 import { validPosition } from "./location.js";
 
+export const normalizeShippingCity = city => String(city || "").normalize("NFKC").toLowerCase()
+    .replace(/\s+/g, " ").trim().replace(/(?: (?:division|district|city|tehsil))+$/, "");
+
 export function deliveryDistanceKm(store, destination) {
     store = validPosition(store);
     destination = validPosition(destination);
@@ -12,6 +15,8 @@ export function deliveryDistanceKm(store, destination) {
 
 export function isWithinFreeDeliveryRadius(config, destination) {
     if (!config?.freeDeliveryEnabled) return false;
+    const city = normalizeShippingCity(destination?.city);
+    if (config.freeDeliveryCities?.length && (!city || !config.freeDeliveryCities.some(entry => normalizeShippingCity(entry) === city))) return false;
     const radius = Number(config.freeDeliveryRadiusKm ?? 3);
     const distance = deliveryDistanceKm(config.storeLocation, destination);
     return Number.isFinite(radius) && radius >= 0.01 && distance !== null && distance <= radius + 1e-9;

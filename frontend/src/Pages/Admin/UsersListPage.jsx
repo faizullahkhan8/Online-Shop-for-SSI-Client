@@ -4,6 +4,44 @@ import { QueryError } from "../../UI/QueryState";
 import { useState, useEffect } from "react";
 import { useGetAllUsers } from "../../api/hooks/user.api";
 import { User } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import apiClient from "../../api/apiClient";
+import { roleLabels } from "../../utils/staffAccess";
+import { usePendingActions } from "../../hooks/usePendingActions";
+import Button from "../../UI/Button";
+
+function RoleCell({ user }) {
+    const [role, setRole] = useState(user.role);
+    const [error, setError] = useState("");
+    const { pending, run } = usePendingActions();
+    const queryClient = useQueryClient();
+    if (user.role === "admin") return <span className="font-semibold text-primary-dark">Administrator</span>;
+    const busy = Boolean(pending[user._id]);
+    const save = event => {
+        event.preventDefault();
+        if (role === user.role) return;
+        void run(user._id, "Saving…", async () => {
+            setError("");
+            try {
+                await apiClient.patch(`/users/${user._id}/role`, { role, expectedRole: user.role });
+                await queryClient.invalidateQueries({ queryKey: ["users"] });
+            } catch (failure) {
+                setError(failure.response?.data?.message || "Could not confirm the role change.");
+                if (!failure.response || failure.response.status === 409) void queryClient.invalidateQueries({ queryKey: ["users"] });
+            }
+        });
+    };
+    return <form onSubmit={save} className="min-w-44 space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+            <select aria-label={`Role for ${user.name}`} className="min-h-10 rounded-lg border bg-white px-2" value={role}
+                disabled={busy} onChange={event => setRole(event.target.value)}>
+                {Object.entries(roleLabels).filter(([key]) => key !== "admin").map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+            {role !== user.role && <Button type="submit" variant="outline" size="sm" loading={busy}>{busy ? "Saving…" : "Save role"}</Button>}
+        </div>
+        {error && <p role="alert" className="text-xs text-red-800">{error}</p>}
+    </form>;
+}
 
 const UserListPage = () => {
     const [page, setPage] = useState(1);
@@ -22,7 +60,7 @@ const UserListPage = () => {
                         Users
                     </h2>
                     <p className="text-sm text-gray-500 mt-1">
-                        Manage user accounts
+                        Manage user accounts. Changing a role signs that account out.
                     </p>
                 </div>
             </header>
@@ -97,14 +135,7 @@ const UserListPage = () => {
                                         </td>
 
                                         <td className="px-6 py-4">
-                                            <span
-                                                className={`text-xs font-medium px-2.5 py-1 rounded border ${u.role === "admin"
-                                                    ? "bg-primary-pale text-primary-dark border-primary-light"
-                                                    : "bg-gray-50 text-gray-600 border-gray-200"
-                                                    }`}
-                                            >
-                                                {u.role}
-                                            </span>
+                                            <RoleCell key={`${u._id}:${u.role}`} user={u} />
                                         </td>
                                     </tr>
                                 ))

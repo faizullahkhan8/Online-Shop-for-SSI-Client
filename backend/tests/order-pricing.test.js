@@ -8,6 +8,8 @@ it("calculates configured flat, percentage and city shipping", () => {
     assert.equal(calculateOrderCharges({ advancedShipping: { calculationMethod: "percentage", percentageRate: 5 } }, 1200, {}).shippingFee, 60);
     const settings = { shippingFee: 150, advancedShipping: { calculationMethod: "city_based", cityRates: [{ city: "Bannu", fee: 80 }] } };
     assert.equal(calculateOrderCharges(settings, 100, { city: "Bannu District" }).shippingFee, 80);
+    assert.equal(calculateOrderCharges(settings, 100, { city: "Ban" }).shippingFee, 150);
+    assert.equal(calculateOrderCharges(settings, 100, { city: "New Bannu" }).shippingFee, 150);
     assert.equal(calculateOrderCharges(settings, 100, { city: "Lahore" }).shippingFee, 150);
 });
 it("applies delivery thresholds and configured pickup", () => {
@@ -29,11 +31,11 @@ it("accepts configured methods and the COD fallback while rejecting disabled met
     assert.throws(() => customerPaymentMethod(settings, "Bank"), /available payment method/);
 });
 
-const atKm = distance => ({ lat: distance * 180 / (6371 * Math.PI), lng: 0 });
+const atKm = distance => ({ lat: distance * 180 / (6371 * Math.PI), lng: 0, city: "Bannu" });
 it("offers free delivery inside and on a configurable radius across every shipping method", () => {
     for (const calculationMethod of ["flat", "distance", "percentage", "city_based"]) {
         const settings = { shippingFee: 150, advancedShipping: { calculationMethod, storeLocation: { lat: 0, lng: 0 },
-            freeDeliveryEnabled: true, freeDeliveryRadiusKm: 3, distanceRatePerKm: 50, percentageRate: 10,
+            freeDeliveryEnabled: true, freeDeliveryRadiusKm: 3, freeDeliveryCities: ["Bannu"], distanceRatePerKm: 50, percentageRate: 10,
             cityRates: [{ city: "Bannu", fee: 100 }] } };
         for (const km of [0, 2.999, 3]) assert.equal(calculateOrderCharges(settings, 1000, { ...atKm(km), city: "Bannu" }).shippingFee, 0, calculationMethod);
         assert.ok(calculateOrderCharges(settings, 1000, { ...atKm(3.001), city: "Bannu" }).shippingFee > 0, calculationMethod);
@@ -43,7 +45,7 @@ it("offers free delivery inside and on a configurable radius across every shippi
 });
 it("keeps radius delivery free despite paid overrides and preserves outside and disabled rules", () => {
     const settings = { shippingFee: 150, advancedShipping: { calculationMethod: "flat", freeDeliveryEnabled: true,
-        freeDeliveryRadiusKm: 3, storeLocation: { lat: 0, lng: 0 }, conditionalOverride: { enabled: true, operator: "greater_than", orderValueThreshold: 100, overrideFee: 50 } } };
+        freeDeliveryRadiusKm: 3, freeDeliveryCities: ["Bannu"], storeLocation: { lat: 0, lng: 0 }, conditionalOverride: { enabled: true, operator: "greater_than", orderValueThreshold: 100, overrideFee: 50 } } };
     assert.equal(calculateOrderCharges(settings, 200, atKm(1)).shippingFee, 0);
     assert.equal(calculateOrderCharges(settings, 200, atKm(4)).shippingFee, 50);
     settings.advancedShipping.freeDeliveryEnabled = false;
@@ -52,7 +54,7 @@ it("keeps radius delivery free despite paid overrides and preserves outside and 
     assert.equal(calculateOrderCharges({ ...settings, shippingMethod: "pickup" }, 200, {}).shippingFee, 0);
 });
 it("rejects missing delivery pins, invalid origins and invalid radius configuration", () => {
-    const settings = { shippingFee: 150, advancedShipping: { freeDeliveryEnabled: true, freeDeliveryRadiusKm: 3, storeLocation: { lat: 0, lng: 0 } } };
+    const settings = { shippingFee: 150, advancedShipping: { freeDeliveryEnabled: true, freeDeliveryRadiusKm: 3, freeDeliveryCities: ["Bannu"], storeLocation: { lat: 0, lng: 0 } } };
     for (const recipient of [{}, { lat: null, lng: 0 }, { lat: false, lng: 0 }, { lat: 91, lng: 0 }]) assert.throws(() => calculateOrderCharges(settings, 100, recipient), /valid delivery location/);
     for (const radius of [0, -1, "", NaN, Infinity]) {
         settings.advancedShipping.freeDeliveryRadiusKm = radius;

@@ -18,7 +18,7 @@ const defaultIcon = new L.Icon({
     shadowSize: [41, 41]
 });
 
-const LocateControl = ({ setPosition }) => {
+const LocateControl = ({ setPosition, label }) => {
     const map = useMap();
     const [locating, setLocating] = useState(false);
 
@@ -33,12 +33,13 @@ const LocateControl = ({ setPosition }) => {
                     setLocating(false);
                 },
                 (err) => {
-                    toast.error(err.code === 1 ? "Location permission denied. Select your location on the map." : "Unable to find your location. Select it on the map.");
+                    const instruction = label ? "Enter your address manually or place a pin on the map." : "Select your location on the map.";
+                    toast.error(`${err.code === 1 ? "Location permission denied." : "Unable to find your location."} ${instruction}`);
                     setLocating(false);
                 }, { timeout: 10000, maximumAge: 60000, enableHighAccuracy: true }
             );
         } else {
-            toast.error("Location is unavailable. Select your location on the map.");
+            toast.error(label ? "Location is unavailable. Enter your address manually." : "Location is unavailable. Select your location on the map.");
             setLocating(false);
         }
     };
@@ -48,18 +49,19 @@ const LocateControl = ({ setPosition }) => {
             <div className="leaflet-control leaflet-bar">
                 <button 
                     type="button"
-                    className="bg-white hover:bg-gray-50 flex items-center justify-center transition-colors shadow-sm"
-                    style={{ width: '34px', height: '34px', cursor: locating ? 'wait' : 'pointer' }}
+                    className={`bg-white hover:bg-gray-50 flex items-center justify-center gap-2 transition-colors shadow-sm ${label ? "min-h-11 px-3 text-sm font-semibold" : "size-[34px]"}`}
+                    style={{ cursor: locating ? 'wait' : 'pointer' }}
                     onClick={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
                         handleLocate();
                     }}
                     disabled={locating}
-                    aria-label="Use my current location"
+                    aria-label={label ? undefined : "Use my current location"}
                     title="Focus on my location"
                 >
-                    <Locate size={18} className={locating ? "animate-pulse text-blue-500" : "text-gray-700"} />
+                    <Locate aria-hidden="true" size={18} className={locating ? "animate-pulse text-blue-500" : "text-gray-700"} />
+                    {label && <span>{locating ? "Locating…" : label}</span>}
                 </button>
             </div>
         </div>
@@ -129,7 +131,7 @@ const Recenter = ({ position, radiusKm }) => {
     return null;
 };
 
-const LocationPicker = ({ position, setPosition, className = "h-64", radiusKm = 0 }) => {
+const LocationPicker = ({ position, setPosition, className = "h-64", radiusKm = 0, locateLabel }) => {
     position = validPosition(position);
     radiusKm = Number.isFinite(radiusKm) && radiusKm >= 0.01 ? radiusKm : 0;
     const defaultCenter = [33.6844, 73.0479]; // Islamabad as default
@@ -150,7 +152,7 @@ const LocationPicker = ({ position, setPosition, className = "h-64", radiusKm = 
                 {position && radiusKm > 0 && <Circle center={[position.lat, position.lng]} radius={radiusKm * 1000}
                     pathOptions={{ color: "#4d8d3a", fillColor: "#4d8d3a", fillOpacity: 0.12, weight: 2 }} interactive={false} />}
                 <LocationMarker position={position} setPosition={setPosition} />
-                <LocateControl setPosition={setPosition} />
+                <LocateControl setPosition={setPosition} label={locateLabel} />
                 <MapSizeObserver position={position} radiusKm={radiusKm} />
                 <Recenter position={position} radiusKm={radiusKm} />
             </MapContainer>

@@ -1,3 +1,4 @@
+import { dashboardRoles } from "../../utils/staffAccess";
 import {
     Search,
     User,
@@ -26,9 +27,18 @@ import DesktopCatalogNav from "./DesktopCatalogNav";
 import CartDrawer from "../CartDrawer";
 import WishlistDrawer from "../WishlistDrawer";
 import OrdersDrawer from "../OrdersDrawer";
-import RegisterModal from "../Auth/RegisterModal";
-import LoginModal from "../Auth/LoginModal";
+import AuthDialogs from "../Auth/AuthDialogs";
 import SearchModal from "../SearchModal";
+import "./MobileHeaderTagline.css";
+
+const mobileHeaderPhrases = [
+    "Doctor Led",
+    "Built on Trust",
+    "Zada Pharmacy",
+    "Zada Clinics",
+    "Zada Aesthetics",
+    "Zada Diagnostics",
+];
 
 /* ─── NavIcon (Utility Component) ─────────────────────────────────── */
 const NavIcon = ({ to, icon, label, badge, onClick }) => {
@@ -54,13 +64,11 @@ const NavIcon = ({ to, icon, label, badge, onClick }) => {
 };
 
 /* ─── Header ───────────────────────────────────────────────────────── */
-const Header = () => {
+const Header = ({ checkoutLogin, onFinishCheckoutLogin, onCheckout, profileLogin, onFinishProfileLogin }) => {
     const [isCartOpen, setIsCartOpen] = useState(false);
     const [isWishlistOpen, setIsWishlistOpen] = useState(false);
     const [isOrdersOpen, setIsOrdersOpen] = useState(false);
-    const [isRegisterOpen, setIsRegisterOpen] = useState(false);
-    const [isLoginOpen, setIsLoginOpen] = useState(false);
-    const [unverifiedUserId, setUnverifiedUserId] = useState(null);
+    const [authMode, setAuthMode] = useState(null);
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const [isSearchModalOpen, setIsSearchModalOpen] = useState(false);
     const [userDropDownOpen, setUserDropDownOpen] = useState(false);
@@ -173,6 +181,21 @@ const Header = () => {
                         />
                     </Link>
 
+                    <div className="mobile-header-tagline flex-1 min-w-0 md:hidden">
+                        <span className="sr-only">{mobileHeaderPhrases.join(". ")}.</span>
+                        <div className="mobile-header-tagline__window" aria-hidden="true">
+                            <div className="mobile-header-tagline__track">
+                                {[...mobileHeaderPhrases, mobileHeaderPhrases[0]].map((phrase, index) => (
+                                    <span key={index}>{phrase}</span>
+                                ))}
+                            </div>
+                        </div>
+                        <div className="mobile-header-tagline__static" aria-hidden="true">
+                            <div>Doctor Led</div>
+                            <div>Built on Trust</div>
+                        </div>
+                    </div>
+
                     {/* Search Bar Trigger */}
                     <div className="hidden md:flex flex-1 max-w-2xl">
                         <button type="button" aria-label="Search products"
@@ -245,7 +268,7 @@ const Header = () => {
                                                     <span className="w-7 h-7 rounded-lg bg-gray-100 group-hover:bg-primary-pale flex items-center justify-center shrink-0 transition-colors"><User size={14} /></span>
                                                     <span>My Profile</span>
                                                 </Link>
-                                                {role === "admin" && (
+                                                {dashboardRoles.includes(role) && (
                                                     <Link to="/admin-dashboard" className="flex gap-3 items-center text-xs font-semibold text-gray-700 hover:text-primary hover:bg-primary-pale px-3 py-2.5 rounded-xl transition-colors group" onClick={() => setUserDropDownOpen(false)}>
                                                         <span className="w-7 h-7 rounded-lg bg-gray-100 group-hover:bg-primary-pale flex items-center justify-center shrink-0 transition-colors"><LayoutDashboard size={14} /></span>
                                                         <span>Admin Dashboard</span>
@@ -264,8 +287,8 @@ const Header = () => {
                             </div>
                         ) : (
                             <div className="flex items-center gap-2">
-                                <button onClick={() => setIsLoginOpen(true)} className="text-[12px] font-bold text-gray-600 hover:text-primary transition-colors px-2 py-1.5 cursor-pointer">Login</button>
-                                <button onClick={() => setIsRegisterOpen(true)} className="bg-primary text-white px-4 py-1.5 rounded-lg text-[12px] font-bold hover:bg-primary-dark transition-colors shadow-sm cursor-pointer">Sign Up</button>
+                                <button onClick={() => setAuthMode("login")} className="text-[12px] font-bold text-gray-600 hover:text-primary transition-colors px-2 py-1.5 cursor-pointer">Login</button>
+                                <button onClick={() => setAuthMode("register")} className="bg-primary text-white px-4 py-1.5 rounded-lg text-[12px] font-bold hover:bg-primary-dark transition-colors shadow-sm cursor-pointer">Sign Up</button>
                             </div>
                         )}
                     </div>
@@ -289,11 +312,18 @@ const Header = () => {
                 </button>
             </div>
 
-            <MobileSideBar collections={menuData?.collections} isMenuOpen={isMenuOpen} setIsMenuOpen={setIsMenuOpen} isAuthenticated={isAuthenticated} cartCount={cartCount} onCartClick={() => setIsCartOpen(true)} onWishlistClick={() => setIsWishlistOpen(true)} onOrdersClick={() => setIsOrdersOpen(true)} onRegisterClick={() => setIsRegisterOpen(true)} onLoginClick={() => setIsLoginOpen(true)} />
+            <MobileSideBar collections={menuData?.collections} isMenuOpen={isMenuOpen} setIsMenuOpen={setIsMenuOpen} isAuthenticated={isAuthenticated} cartCount={cartCount} onCartClick={() => setIsCartOpen(true)} onWishlistClick={() => setIsWishlistOpen(true)} onOrdersClick={() => setIsOrdersOpen(true)} onRegisterClick={() => setAuthMode("register")} onLoginClick={() => setAuthMode("login")} />
 
             <DesktopCatalogNav collections={menuData?.collections} menus={menuData?.menus} categories={categoriesData?.categories} />
 
-            <CartDrawer isOpen={isCartOpen} onClose={() => setIsCartOpen(false)} />
+            <CartDrawer
+                isOpen={isCartOpen}
+                onClose={() => setIsCartOpen(false)}
+                onCheckout={() => {
+                    if (isAuthenticated) setIsCartOpen(false);
+                    onCheckout();
+                }}
+            />
             <WishlistDrawer isOpen={isWishlistOpen} onClose={() => setIsWishlistOpen(false)} />
             <OrdersDrawer isOpen={isOrdersOpen} onClose={() => setIsOrdersOpen(false)} />
 
@@ -302,33 +332,27 @@ const Header = () => {
                 onClose={() => setIsSearchModalOpen(false)}
             />
 
-            {isRegisterOpen && <RegisterModal
-                isOpen={isRegisterOpen}
-                onClose={() => {
-                    setIsRegisterOpen(false);
-                    setUnverifiedUserId(null);
-                }}
-                onSwitchToLogin={() => {
-                    setIsRegisterOpen(false);
-                    setUnverifiedUserId(null);
-                    setIsLoginOpen(true);
-                }}
-                initialUserId={unverifiedUserId}
-            />}
-
-            {isLoginOpen && <LoginModal
-                isOpen={isLoginOpen}
-                onClose={() => setIsLoginOpen(false)}
-                onSwitchToRegister={() => {
-                    setIsLoginOpen(false);
-                    setIsRegisterOpen(true);
-                }}
-                onRequireVerification={(userId) => {
-                    setIsLoginOpen(false);
-                    setUnverifiedUserId(userId);
-                    setIsRegisterOpen(true);
-                }}
-            />}
+            {checkoutLogin ? (
+                <AuthDialogs
+                    key={location.key}
+                    initialMode="login"
+                    checkout
+                    onClose={() => onFinishCheckoutLogin(false)}
+                    onSuccess={() => {
+                        setIsCartOpen(false);
+                        onFinishCheckoutLogin(true);
+                    }}
+                />
+            ) : profileLogin ? (
+                <AuthDialogs
+                    key="profile-login"
+                    initialMode="login"
+                    onClose={() => onFinishProfileLogin(false)}
+                    onSuccess={() => onFinishProfileLogin(true)}
+                />
+            ) : authMode && (
+                <AuthDialogs initialMode={authMode} onClose={() => setAuthMode(null)} />
+            )}
         </header>
     );
 };

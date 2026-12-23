@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { Search, Loader2, Package, Plus, Filter } from "lucide-react";
 import { useGetAllProducts } from "../../api/hooks/product.api";
 import { useGetAllCategories } from "../../api/hooks/category.api";

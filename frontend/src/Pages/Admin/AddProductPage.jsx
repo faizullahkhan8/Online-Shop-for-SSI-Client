@@ -1,696 +1,318 @@
-import { remapVariantAfterImageRemoval } from "../../utils/variantImages";
-import { Link } from "react-router-dom";
-import { QueryError } from "../../UI/QueryState";
-import ProductVariantsEditor from "../../Components/Admin/ProductVariantsEditor";
-import { PageLoading } from "../../Components/UI/PageLoading";
-/* eslint-disable no-unused-vars */
-import { useState, useEffect, useRef } from "react";
-import Input from "../../UI/Input.jsx";
-import Button from "../../UI/Button.jsx";
-import Select from "../../UI/Select.jsx";
-import ProductDetailsBuilder from "../../Components/ProductDetailsBuilder.jsx";
-import {
-    ImageIcon,
-    ChevronLeft,
-    ChevronRight,
-    Loader,
-    Plus,
-    Save,
-    X,
-    Hash,
-    Layers,
-    DollarSign,
-    Box,
-    Boxes,
-    Wand2,
-} from "lucide-react";
-import {
-    useCreateProuduct,
-    useUpdateProduct,
-    useProductForEdit,
-} from "../../api/hooks/product.api.js";
-import { Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { ChevronLeft, ChevronRight, ImageIcon, X } from "lucide-react";
 import { toast } from "react-toastify";
+import { useCreateProuduct, useProductForEdit, useUpdateProduct } from "../../api/hooks/product.api.js";
 import { useGetAllCategories } from "../../api/hooks/category.api.js";
 import { useGetAllVendors } from "../../api/hooks/vendor.api.js";
+import Section from "../../Components/Admin/ProductFormSection";
+import ProductVariantsEditor from "../../Components/Admin/ProductVariantsEditor";
+import VariantImagePicker, { ImagePreview } from "../../Components/Admin/VariantImagePicker";
+import ProductAdditionalDetails, { slugFromName } from "../../Components/Admin/ProductAdditionalDetails";
+import { PageLoading } from "../../Components/UI/PageLoading";
+import { QueryError } from "../../UI/QueryState";
+import Button from "../../UI/Button.jsx";
+import Input from "../../UI/Input.jsx";
+import Select from "../../UI/Select.jsx";
+import { remapVariantAfterImageRemoval } from "../../utils/variantImages";
 
-const INITAIL_STATE = {
-    _id: "",
-    name: "",
-    slug: "",
-    productType: "",
-    vendor: "",
-    price: "",
-    minPrice: "",
-    maxPrice: "",
-    description: "",
-    details: [],
-    category: "",
-    stock: "",
-    lowStock: "",
-    hasVariants: false,
-    variants: [],
-    badges: [],
-    image: null,
-    images: [],
-    isRemoveBg: false,
+const productsPath = "/admin-dashboard/products";
+const productSections = [["product-details", "Product details"], ["pricing", "Pricing"], ["images", "Images"], ["inventory", "Inventory"]];
+const emptyProduct = {
+    _id: "", name: "", slug: "", productType: "", requiresPrescription: "", vendor: "", price: "", minPrice: "", maxPrice: "",
+    description: "", details: [], category: "", stock: "", lowStock: "", hasVariants: false, variants: [], badges: [],
+    image: null, images: [], isRemoveBg: false,
 };
 
-const AddProduct = () => {
+function formValues(product) {
+    return { ...emptyProduct, ...product, requiresPrescription: product.requiresPrescription ?? "",
+        category: product.category?._id || product.category || "", vendor: product.vendor?._id || product.vendor || "" };
+}
+
+function variantTitle(variant, index) {
+    return variant.optionValues?.length ? variant.optionValues.join(" / ") : variant.name || "Variant " + (index + 1);
+}
+
+function PublishedVariantPricing({ variants, onChange, invalidPrice }) {
+    const price = (variant, index) => <Input inputMode="decimal" value={variant.price ?? ""} maxLength={24}
+        aria-label={"PKR price for " + variantTitle(variant, index)} aria-invalid={invalidPrice === index}
+        onChange={event => onChange(index, "price", event.target.value)} />;
+    const active = (variant, index) => <label className="inline-flex min-h-11 items-center gap-2 text-sm">
+        <input type="checkbox" checked={variant.active !== false} aria-label={"Active for " + variantTitle(variant, index)}
+            onChange={event => onChange(index, "active", event.target.checked)} /> Active
+    </label>;
+    return <>
+        <div className="hidden overflow-x-auto md:block" role="region" aria-label="Published variants" tabIndex={0}>
+            <table className="w-full border-collapse text-left text-sm">
+                <thead className="bg-gray-50"><tr>{["Variant", "SKU", "PKR price", "Status"].map(label => <th key={label} scope="col" className="p-2">{label}</th>)}</tr></thead>
+                <tbody>{variants.map((variant, index) => <tr key={variant._id} className="border-b border-gray-100">
+                    <th scope="row" className="w-1/3 break-words p-2 font-medium">{variantTitle(variant, index)}</th>
+                    <td className="max-w-40 break-all p-2">{variant.sku}</td>
+                    <td className="w-40 p-2">{price(variant, index)}</td>
+                    <td className="p-2">{active(variant, index)}</td>
+                </tr>)}</tbody>
+            </table>
+        </div>
+        <div className="space-y-2 md:hidden">{variants.map((variant, index) => <details key={variant._id} className="rounded-xl border border-gray-200"
+            open={invalidPrice === index || undefined}>
+            <summary className="min-h-11 cursor-pointer break-words px-3 py-3 text-sm font-semibold">{variantTitle(variant, index)}</summary>
+            <div className="space-y-2 px-3 pb-3 text-sm">
+                <p className="break-all">SKU <span className="font-medium">{variant.sku}</span></p>
+                <div><p className="mb-1 font-medium">PKR price</p>{price(variant, index)}</div>
+                {active(variant, index)}
+            </div>
+        </details>)}</div>
+    </>;
+}
+
+function ProductImages({ product, onUpload, onRemove, onChange, onVariantChange }) {
+    const galleryRef = useRef(null);
+    const inputRef = useRef(null);
+    const gallery = product.images.length ? product.images : product.image ? [product.image] : [];
+    return <>
+        <div className="flex flex-wrap items-center gap-3">
+            <Button variant="outline" onClick={() => inputRef.current?.click()}><ImageIcon size={16} aria-hidden="true" />
+                <span>{gallery.length ? "Add more images" : "Choose images"}</span>
+            </Button>
+            <input ref={inputRef} type="file" aria-label="Choose product images" hidden multiple accept="image/jpeg,image/png,image/webp" onChange={onUpload} />
+            <label className="inline-flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" checked={product.isRemoveBg}
+                onChange={event => onChange("isRemoveBg", event.target.checked)} /> Remove background from new images</label>
+        </div>
+        <p className="text-sm text-gray-600">Add up to five new JPG, PNG or WebP images per save, 5 MB each.</p>
+        {gallery.length > 0 && <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-medium" aria-live="polite">{gallery.length} {gallery.length === 1 ? "image" : "images"}</p>
+                {gallery.length > 1 && <div className="flex gap-2">
+                    <Button size="sm" variant="ghost" aria-label="Previous product images" onClick={() => galleryRef.current?.scrollBy({ left: -300 })}><ChevronLeft size={17} aria-hidden="true" /></Button>
+                    <Button size="sm" variant="ghost" aria-label="Next product images" onClick={() => galleryRef.current?.scrollBy({ left: 300 })}><ChevronRight size={17} aria-hidden="true" /></Button>
+                </div>}
+            </div>
+            <div ref={galleryRef} role="region" aria-label="Product image previews" tabIndex={0}
+                className="flex min-w-0 max-w-full snap-x gap-3 overflow-x-auto overscroll-x-contain rounded-lg pb-2 focus-visible:outline-2 focus-visible:outline-primary-dark">
+                {gallery.map((image, index) => <figure key={image.fileId || image._id || index} className="w-32 shrink-0 snap-start space-y-2 sm:w-40">
+                    <div className="relative flex aspect-square items-center justify-center overflow-hidden rounded-lg border border-gray-200 bg-gray-50">
+                        <ImagePreview image={image} number={index + 1} />
+                        {product.images.length > 0 && <button type="button" aria-label={"Remove image " + (index + 1)} onClick={() => onRemove(index)}
+                            className="absolute right-1 top-1 grid size-11 place-items-center rounded-lg bg-white/95 text-red-700 shadow-sm hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-primary-dark"><X size={16} aria-hidden="true" /></button>}
+                    </div>
+                    <figcaption className="text-sm font-medium">Image {index + 1}{index === 0 && " · Cover"}</figcaption>
+                </figure>)}
+            </div>
+        </>}
+        {product.variants.map((variant, index) => <details key={variant._id || variant._editorKey} className="rounded-xl border border-gray-200 px-3">
+            <summary className="min-h-11 cursor-pointer break-words py-3 text-sm font-semibold">{variantTitle(variant, index)}</summary>
+            <div className="pb-3"><VariantImagePicker variant={variant} images={product.images}
+                otherVariants={product.variants.filter((_, at) => at !== index)} onChange={indices => onVariantChange(index, "imageIndices", indices)} /></div>
+        </details>)}
+    </>;
+}
+
+export default function AddProductPage() {
     const { id } = useParams();
     const [params] = useSearchParams();
-    // Old bookmarked edit links are converted to an ID-only route; their fields are ignored.
+    // Older edit bookmarks still resolve using the ID from the link.
     if (!id && (params.has("product") || params.get("isEditing") === "true")) {
         let legacyId;
         try { legacyId = JSON.parse(params.get("product"))?._id; } catch { /* Invalid legacy URL. */ }
-        if (typeof legacyId === "string" && /^[a-f0-9]{24}$/i.test(legacyId)) return <Navigate to={`/admin-dashboard/products/${legacyId}/edit`} replace />;
+        if (typeof legacyId === "string" && /^[a-f0-9]{24}$/i.test(legacyId)) return <Navigate to={productsPath + "/" + legacyId + "/edit"} replace />;
         return <QueryError message="This edit link is invalid. Open the product from the products list." />;
     }
     if (id && !/^[a-f0-9]{24}$/i.test(id)) return <QueryError message="Invalid product ID. Open the product from the products list." />;
-    return <ProductForm key={id || "new"} productId={id || null} />;
-};
+    return <ProductForm key={id || "new"} productId={id} />;
+}
 
-const ProductForm = ({ productId }) => {
+function ProductForm({ productId }) {
     const navigate = useNavigate();
-    const [productData, setProductData] = useState(INITAIL_STATE);
-    const isEditing = Boolean(productId);
+    const [product, setProduct] = useState(emptyProduct);
+    const [busy, setBusy] = useState("");
+    const [error, setError] = useState("");
+    const [invalidPrice, setInvalidPrice] = useState(-1);
+    const [detailVersion, setDetailVersion] = useState(0);
+    const inFlight = useRef(false);
     const hydratedProduct = useRef(null);
-    const galleryRef = useRef(null);
-    const imageInputRef = useRef(null);
+    const editing = Boolean(productId);
+    const structured = product.catalogMode === "variants";
     const { data: currentProduct, loading: productLoading, error: productError, refetch: refetchProduct } = useProductForEdit(productId);
+    const { data: categoriesData, loading: categoriesLoading } = useGetAllCategories();
+    const { data: vendorsData, loading: vendorsLoading } = useGetAllVendors();
+    const { createProduct } = useCreateProuduct();
+    const { updateProduct } = useUpdateProduct();
+
     useEffect(() => {
         const fresh = currentProduct?.product;
         if (!productLoading && fresh && fresh._id === productId && hydratedProduct.current !== fresh._id) {
             hydratedProduct.current = fresh._id;
-            setProductData(prev => ({ ...prev, ...fresh, category: fresh.category?._id || fresh.category || "", vendor: fresh.vendor?._id || fresh.vendor || "" }));
+            setProduct(formValues(fresh));
         }
     }, [currentProduct, productId, productLoading]);
-    const reloadProduct = async () => {
-        const result = await refetchProduct();
-        if (result.error) { toast.error(result.error.response?.data?.message || "Could not reload the product. Your unsaved changes are still here."); return; }
-        const response = result.data;
-        if (response?.product) setProductData(prev => ({ ...prev, ...response.product, category: response.product.category?._id || response.product.category || "", vendor: response.product.vendor?._id || response.product.vendor || "" }));
+
+    const run = async (label, operation) => {
+        if (inFlight.current) return;
+        inFlight.current = true;
+        setBusy(label);
+        setError("");
+        try { await operation(); }
+        catch (failure) { setError(failure.response?.data?.message || failure.message || "Something went wrong. Try again."); }
+        finally { inFlight.current = false; setBusy(""); }
     };
-
-
-    const { data: categoriesData, loading: categoriesLoading } = useGetAllCategories();
-    const categories = categoriesData?.categories || [];
-    const [vendors, setVendors] = useState([]);
-    const [previewUrl, setPreviewUrl] = useState("");
-
-    const { createProduct, loading: createProductLoading } =
-        useCreateProuduct();
-    const { updateProduct, loading: updateProductLoading } = useUpdateProduct();
-
-    const { data: vendorsData, loading: vendorsLoading } = useGetAllVendors();
-
-    useEffect(() => {
-        if (vendorsData?.success) {
-            setVendors(vendorsData.vendors);
-        }
-    }, [vendorsData]);
-
-    useEffect(() => {
-        if (!productData.image) {
-            setPreviewUrl("");
+    const reloadProduct = () => run("Reloading product…", async () => {
+        const result = await refetchProduct();
+        if (result.error || !result.data?.product) throw new Error("Could not reload the product. Your unsaved changes are still here.");
+        setProduct(formValues(result.data.product));
+        setInvalidPrice(-1);
+        setDetailVersion(version => version + 1);
+    });
+    const change = (key, value) => setProduct(previous => ({
+        ...previous, [key]: value, ...(key === "name" && !editing ? { slug: slugFromName(value) } : {}),
+    }));
+    const handleField = event => change(event.target.id, event.target.value);
+    const upload = event => {
+        const files = Array.from(event.target.files || []);
+        event.target.value = "";
+        if (!files.length) return;
+        if (files.some(file => !["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 5 * 1024 * 1024)) {
+            toast.error("Choose JPG, PNG or WebP images up to 5 MB each.");
             return;
         }
-
-        if (productData.image instanceof File) {
-            const url = URL.createObjectURL(productData.image);
-            setPreviewUrl(url);
-            return () => URL.revokeObjectURL(url);
+        if (product.images.filter(image => image instanceof File).length + files.length > 5) {
+            toast.error("You can upload up to 5 new images per save. Save these before adding more.");
+            return;
         }
-
-        if (typeof productData.image === "string") {
-            setPreviewUrl(
-                `${import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT}/${productData.image}`,
-            );
-        }
-    }, [productData.image]);
-
-    const handleChange = (e) => {
-        const { id, value, files, type } = e.target;
-        if (type === "file") {
-            const newFiles = Array.from(files || []);
-            e.target.value = "";
-            if (!newFiles.length) return;
-            if (newFiles.some(file => !["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 5 * 1024 * 1024)) {
-                toast.error("Choose JPG, PNG or WebP images up to 5 MB each.");
-                return;
-            }
-            if ((productData.images || []).filter(image => image instanceof File).length + newFiles.length > 5) {
-                toast.error("You can upload up to 5 new images per save. Save these before adding more.");
-                return;
-            }
-            setProductData((prev) => ({
-                ...prev,
-                images: [...(prev.images || []), ...newFiles]
-            }));
-        } else {
-            setProductData((prev) => {
-                const updated = { ...prev, [id]: value };
-                if (id === "name" && !isEditing) {
-                    updated.slug = value
-                        .toLowerCase()
-                        .replace(/[^a-z0-9]+/g, "-")
-                        .replace(/(^-|-$)+/g, "");
-                }
-                return updated;
-            });
-        }
+        setProduct(previous => ({ ...previous, images: [...previous.images, ...files] }));
     };
-
-    const removeImage = (index) => {
-        setProductData((prev) => {
-            const newImages = [...(prev.images || [])];
-            newImages.splice(index, 1);
-            return { ...prev, images: newImages, variants: (prev.variants || []).map(variant => remapVariantAfterImageRemoval(variant, index, prev.images.length)) };
-        });
-    };
-
-    const handleBadgeToggle = (badgeName) => {
-        setProductData((prev) => {
-            const currentBadges = prev.badges || [];
-            if (currentBadges.includes(badgeName)) {
-                return { ...prev, badges: currentBadges.filter((b) => b !== badgeName) };
-            }
-            return { ...prev, badges: [...currentBadges, badgeName] };
-        });
-    };
-
-    const addVariant = () => {
-        setProductData((prev) => ({
-            ...prev,
-            hasVariants: true,
-            variants: [...(prev.variants || []), {
-                _editorKey: crypto.randomUUID(),
-                name: "", color: "", sku: "", price: prev.price || "",
-                stock: 0, lowStock: 5, imageIndex: 0, imageIndices: [],
-                active: true,
-            }],
+    const removeImage = index => setProduct(previous => ({
+        ...previous,
+        image: previous.images.length === 1 ? null : previous.image,
+        images: previous.images.filter((_, at) => at !== index),
+        variants: previous.variants.map(variant => remapVariantAfterImageRemoval(variant, index, previous.images.length)),
+    }));
+    const addVariant = () => setProduct(previous => ({
+        ...previous, hasVariants: true,
+        variants: [...previous.variants, { _editorKey: crypto.randomUUID(), name: "", color: "", sku: "", price: previous.price || "",
+            stock: 0, lowStock: 5, imageIndex: 0, imageIndices: [], active: true }],
+    }));
+    const updateVariant = (index, key, value) => {
+        if (invalidPrice === index && key === "price") setInvalidPrice(-1);
+        setProduct(previous => ({
+            ...previous,
+            variants: previous.variants.map((variant, at) => at === index
+                ? { ...variant, [key]: value, ...(key === "imageIndices" ? { imageIndex: value[0] ?? 0 } : {}) }
+                : variant),
         }));
     };
-
-    const updateVariant = (index, field, value) => {
-        setProductData((prev) => {
-            const variants = [...(prev.variants || [])];
-            variants[index] = { ...variants[index], [field]: value, ...(field === "imageIndices" ? { imageIndex: value[0] ?? 0 } : {}) };
-            const active = variants.filter((variant) => variant.active !== false);
-            const prices = active.map((variant) => Number(variant.price)).filter(Number.isFinite);
-            const totalStock = active.reduce((sum, variant) => sum + (Number(variant.stock) || 0), 0);
-            return {
-                ...prev,
-                variants,
-                price: prices.length ? Math.min(...prices) : prev.price,
-                stock: totalStock,
-            };
+    const save = event => {
+        event.preventDefault();
+        return run("Saving changes…", async () => {
+            setInvalidPrice(-1);
+            if (structured) {
+                const index = product.variants.findIndex(variant => !/^\d+(?:\.\d{1,2})?$/.test(String(variant.price ?? "").trim()));
+                if (index >= 0) {
+                    setInvalidPrice(index);
+                    throw new Error("Enter a valid PKR price for " + variantTitle(product.variants[index], index) + ".");
+                }
+                if (!product.variants.some(variant => variant.active !== false)) throw new Error("Keep at least one variant active.");
+            }
+            if (product.catalogMode && !product.images.length) throw new Error("Keep at least one cover image.");
+            const { image, images, ...data } = product;
+            const newImages = images.filter(entry => entry instanceof File);
+            const retainedImages = images.filter(entry => !(entry instanceof File));
+            data.images = retainedImages;
+            data.variants = product.variants.map(({ _editorKey, stock, ...variant }) => editing && variant._id ? variant : { ...variant, stock });
+            if (editing) {
+                delete data.stock;
+                data.revision = product.revision || 0;
+                // Keep the listing cover in sync with the first remaining stored image.
+                if (retainedImages.length) {
+                    data.image = retainedImages[0].filePath;
+                    data.imagekitFileId = retainedImages[0].fileId;
+                } else if (!newImages.length && currentProduct?.product?.images?.length) {
+                    data.image = "";
+                    data.imagekitFileId = "";
+                }
+            } else if (!newImages.length && !image) {
+                throw new Error("Please select at least one image.");
+            }
+            const form = new FormData();
+            for (const file of newImages) form.append("images", file);
+            form.append("data", JSON.stringify(data));
+            const result = editing ? await updateProduct({ id: productId, product: form }) : await createProduct(form);
+            if (!result?.success) throw new Error(result?.message || "Could not save the product. Try again.");
+            navigate(productsPath);
         });
     };
 
-    const removeVariant = (index) => {
-        setProductData((prev) => {
-            const variants = (prev.variants || []).filter((_, variantIndex) => variantIndex !== index);
-            const active = variants.filter((variant) => variant.active !== false);
-            const prices = active.map((variant) => Number(variant.price)).filter(Number.isFinite);
-            return {
-                ...prev,
-                variants,
-                hasVariants: variants.length > 0,
-                price: prices.length ? Math.min(...prices) : prev.price,
-                stock: active.reduce((sum, variant) => sum + (Number(variant.stock) || 0), 0),
-            };
-        });
-    };
+    if (editing && productError && !product._id) return <QueryError message={productError.response?.data?.message || "Could not load the product. Please try again."} onRetry={refetchProduct} />;
+    if (categoriesLoading || vendorsLoading || (editing && !product._id)) return <PageLoading variant="form" />;
+    const field = (id, label, props = {}) => <div className="min-w-0 space-y-1">
+        <label htmlFor={id} className="block text-sm font-medium">{label}</label>
+        <Input id={id} value={product[id] ?? ""} onChange={handleField} {...props} />
+    </div>;
+    const select = (id, label, options, props = {}) => <div className="min-w-0 space-y-1">
+        <label htmlFor={id} className="block text-sm font-medium">{label}</label>
+        <Select id={id} value={product[id]} onChange={value => change(id, value)} options={options} {...props} />
+    </div>;
+    const categories = (categoriesData?.categories ?? []).map(item => ({ value: item._id, label: item.name }));
+    const vendors = (vendorsData?.vendors ?? []).map(item => ({ value: item._id, label: item.name }));
 
-    const handleSubmit = async (e) => {
-        e.preventDefault();
-        const formData = new FormData();
-
-        const { image, images, ...textData } = productData;
-        const newImages = images?.filter((img) => img instanceof File) || [];
-        const existingImages = images?.filter((img) => !(img instanceof File)) || [];
-
-        textData.images = existingImages;
-        textData.variants = (textData.variants || []).map(({ _editorKey, ...variant }) => variant);
-        if (isEditing) {
-            delete textData.stock;
-            textData.revision = productData.revision || 0;
-            textData.variants = (textData.variants || []).map(variant => {
-                if (!variant._id) return variant;
-                const { stock: _stock, ...catalogVariant } = variant;
-                return catalogVariant;
-            });
-        }
-
-        if (!isEditing && newImages.length === 0 && !image) {
-            return toast.error("Please select at least one image");
-        }
-
-        newImages.forEach((file) => {
-            formData.append("images", file);
-        });
-
-        // Legacy compatibility
-        if (image instanceof File && newImages.length === 0) {
-            formData.append("images", image);
-        }
-
-        formData.append("data", JSON.stringify(textData));
-
-        if (!isEditing) {
-            const response = await createProduct(formData);
-            if (response?.success) navigate("/admin-dashboard/products");
-        } else {
-            const response = await updateProduct({
-                product: formData,
-                id: productData._id,
-            });
-            if (response?.success)
-                navigate("/admin-dashboard/products");
-        }
-    };
-
-    if (isEditing && productError && !productData._id) return <QueryError message={productError.response?.data?.message || "Could not load the product. Please try again."} onRetry={() => refetchProduct()} />;
-    if (categoriesLoading || vendorsLoading || (isEditing && !productData._id)) return <PageLoading variant="form" />;
-
-    return (
-        <div className="space-y-6">
-            {/* Header */}
-            <header className="flex items-center justify-between">
-                <div>
-                    <h2 className="text-3xl font-display text-gray-900">
-                        {isEditing ? "Edit Product" : "Add New Product"}
-                    </h2>
-                    <p className="text-sm text-gray-500 mt-1">
-                        {isEditing
-                            ? "Update product information"
-                            : "Create a new product listing"}
-                    </p>
-                </div>
-                <button aria-label="Close"
-                    onClick={() => navigate(-1)}
-                    className="p-2 text-gray-400 hover:text-gray-600 transition-colors rounded-lg hover:bg-gray-100"
-                >
-                    <X size={20} />
-                </button>
-            </header>
-
-            {isEditing && <button type="button" onClick={reloadProduct} className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm">Reload saved product (discard unsaved edits)</button>}
-            {isEditing && <p className="rounded-xl border border-gray-200 bg-white p-4 text-sm text-gray-600">Stock is managed separately. Use <Link to="/admin-dashboard/products" className="font-semibold text-primary-dark underline underline-offset-2">Adjust stock in All Products</Link> to record inventory changes.</p>}
-            {/* Form */}
-            <form
-                onSubmit={handleSubmit}
-                className="grid grid-cols-1 lg:grid-cols-12 gap-6"
-            >
-                {/* Left Column - Product Details */}
-                <div className="min-w-0 lg:col-span-7 space-y-6">
-                    <div className="bg-white p-6 rounded-2xl border border-gray-200 shadow-sm transition-colors duration-200 space-y-5">
-                        {/* Product Name */}
-                        <div>
-                            <label htmlFor="name" className="text-sm font-medium text-gray-700 mb-1.5 flex items-center gap-2">
-                                <Hash size={14} className="text-primary" />
-                                Product Name
-                            </label>
-                            <Input
-                                type="text"
-                                id="name"
-                                value={productData?.name}
-                                placeholder="Enter product name"
-                                className="w-full"
-                                onChange={handleChange}
-                                required
-                            />
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                            {/* Slug */}
-                            <div>
-                                <div className="flex items-center justify-between mb-1.5">
-                                    <label htmlFor="slug" className="text-sm font-medium text-gray-700 flex items-center gap-2">
-                                        <Hash size={14} className="text-primary" />
-                                        Slug (URL)
-                                    </label>
-                                    {!isEditing && <button
-                                        type="button"
-                                        onClick={() => {
-                                            if (!productData?.name) return toast.warn("Please enter a product name first");
-                                            const generated = productData.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)+/g, "");
-                                            setProductData(prev => ({ ...prev, slug: generated }));
-                                        }}
-                                        className="text-xs font-semibold text-primary hover:text-primary-dark flex items-center gap-1 bg-primary-pale px-2 py-0.5 rounded transition-colors"
-                                    >
-                                        <Wand2 size={12} />
-                                        Auto-generate
-                                    </button>}
-                                </div>
-                                <Input
-                                    type="text"
-                                    id="slug"
-                                    readOnly={isEditing}
-                                    value={productData?.slug}
-                                    placeholder="Leave empty to auto-generate"
-                                    className="w-full"
-                                    onChange={handleChange}
-                                />
-                            </div>
-
-                            {/* Vendor */}
-                            <div>
-                                <label htmlFor="vendor" className="text-sm font-medium text-gray-700 mb-1.5 flex items-center gap-2">
-                                    <Box size={14} className="text-primary" />
-                                    Vendor
-                                </label>
-                                <Select
-                                    id="vendor"
-                                    value={productData?.vendor?._id || productData?.vendor || ""}
-                                    onChange={(value) =>
-                                        handleChange({
-                                            target: { id: "vendor", value },
-                                        })
-                                    }
-                                    options={[
-                                        { value: "", label: "Select Vendor" },
-                                        ...vendors.map((v) => ({
-                                            value: v._id,
-                                            label: v.name,
-                                        })),
-                                    ]}
-                                    className="w-full"
-                                />
-                            </div>
-                        </div>
-
-                        {/* Product Type & Category */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                            <div>
-                                <label className="text-sm font-medium text-gray-700 mb-1.5 flex items-center gap-2">
-                                    <Layers size={14} className="text-primary" />
-                                    Product Type
-                                </label>
-                                <Input
-                                    type="text"
-                                    id="productType"
-                                    value={productData?.productType}
-                                    placeholder="e.g. Tablets"
-                                    className="w-full"
-                                    onChange={handleChange}
-                                />
-                            </div>
-                            <div>
-                                <label htmlFor="requiresPrescription" className="mb-1.5 block text-sm font-medium text-gray-700">
-                                    Prescription
-                                </label>
-                                <select id="requiresPrescription"
-                                    className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm"
-                                    value={typeof productData.requiresPrescription === "boolean" ? String(productData.requiresPrescription) : ""}
-                                    onChange={event => setProductData(previous => ({
-                                        ...previous, requiresPrescription: event.target.value === "true",
-                                    }))}>
-                                    <option value="" disabled>Unclassified</option>
-                                    <option value="true">Prescription required</option>
-                                    <option value="false">No prescription required</option>
-                                </select>
-                            </div>
-                        </div>
-
-                        <ProductVariantsEditor variants={productData.variants || []} images={productData.images || []} isEditing={isEditing}
-                            onAdd={addVariant} onChange={updateVariant} onRemove={removeVariant} />
-
-                        {/* Pricing */}
-                        {(productData.variants || []).length === 0 && (
-                        <div className="grid grid-cols-1 gap-4">
-                            <div>
-                                <label htmlFor="price" className="text-sm font-medium text-gray-700 mb-1.5 flex items-center gap-2">
-                                    <DollarSign
-                                        size={14}
-                                        className="text-primary"
-                                    />
-                                    Price (Rs)
-                                </label>
-                                <Input
-                                    type="number"
-                                    id="price"
-                                    value={productData?.price}
-                                    placeholder="0.00"
-                                    step="0.01"
-                                    className="w-full"
-                                    onChange={handleChange}
-                                    required
-                                />
-                            </div>
-                        </div>
-                        )}
-
-                        {/* Stock Quantity */}
-                        <div className="grid grid-cols-2 gap-4">
-                            {["minPrice", "maxPrice"].map(field => <div key={field}><label htmlFor={field} className="block text-sm font-medium mb-1.5">{field === "minPrice" ? "Min Price" : "Max Price"}</label><Input id={field} type="number" min="0" step="0.01" value={productData[field] ?? ""} placeholder="Optional" onChange={handleChange} /></div>)}
-                        </div>
-                        <div className={`grid ${(productData.variants || []).length === 0 ? "grid-cols-2" : "grid-cols-1"} gap-4`}>
-                            {(productData.variants || []).length === 0 && (
-                            <div>
-                                <label htmlFor="stock" className="text-sm font-medium text-gray-700 mb-1.5 flex items-center gap-2">
-                                    <Boxes
-                                        size={16}
-                                        className="text-primary"
-                                    />
-                                    Stock Quantity
-                                </label>
-                                <Input
-                                    type="number"
-                                    id="stock"
-                                    readOnly={isEditing}
-                                    value={productData?.stock}
-                                    placeholder="0"
-                                    className="w-full"
-                                    onChange={handleChange}
-                                    required
-                                />
-                            </div>
-                            )}
-                            <div>
-                                <label htmlFor="lowStock" className="text-sm font-medium text-gray-700 mb-1.5 flex items-center gap-2">
-                                    <Box size={14} className="text-primary" />
-                                    Low Stock
-                                </label>
-                                <Input
-                                    type="number"
-                                    id="lowStock"
-                                    value={productData?.lowStock}
-                                    placeholder="0"
-                                    className="w-full"
-                                    onChange={handleChange}
-                                    required
-                                />
-                            </div>
-                        </div>
-
-                        {/* Category */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-[-10px]">
-                            <div>
-                                <label htmlFor="category" className="text-sm font-medium text-gray-700 mb-1.5 flex items-center gap-2">
-                                    <Layers size={14} className="text-primary" />
-                                    Category
-                                </label>
-                                <Select
-                                    placeholder="Select category"
-                                    id="category"
-                                    value={productData?.category}
-                                    onChange={(value) =>
-                                        handleChange({
-                                            target: { id: "category", value },
-                                        })
-                                    }
-                                    options={categories.map((cat) => ({
-                                        label: cat.name,
-                                        value: cat._id,
-                                    }))}
-                                    className="w-full"
-                                />
-                            </div>
-                        </div>
-
-                        {/* Badges */}
-                        <div className="pt-2 border-t border-gray-100">
-                            <label className="text-sm font-medium text-gray-700 mb-3 flex items-center gap-2">
-                                <Box size={14} className="text-primary" />
-                                Product Badges & Tags
-                            </label>
-                            <div className="flex flex-wrap gap-4">
-                                {["Featured", "New Arrival", "Best Seller", "Top Rated", "Special Offer"].map((badge) => (
-                                    <label key={badge} className="flex items-center gap-2 cursor-pointer text-sm text-gray-700 bg-gray-50 px-3 py-1.5 rounded-lg border border-gray-200 hover:bg-gray-100">
-                                        <input
-                                            type="checkbox"
-                                            checked={(productData?.badges || []).includes(badge)}
-                                            onChange={() => handleBadgeToggle(badge)}
-                                            className="rounded text-primary border-gray-300 focus:ring-primary"
-                                        />
-                                        {badge}
-                                    </label>
-                                ))}
-                            </div>
-                        </div>
-
-                        {/* Dynamic Description Sections */}
-                        <div className="pt-2 border-t border-gray-100">
-                            <label className="text-sm font-medium text-gray-700 mb-3 flex items-center gap-2">
-                                <Layers size={14} className="text-primary" />
-                                Details & Sections
-                            </label>
-                            <ProductDetailsBuilder
-                                details={productData?.details || []}
-                                onChange={(updatedDetails) =>
-                                    setProductData((prev) => ({ ...prev, details: updatedDetails }))
-                                }
-                            />
-                        </div>
+    return <div className="mx-auto max-w-6xl space-y-5">
+        <header className="space-y-2">
+            <Link className="inline-flex min-h-11 items-center font-semibold text-primary-dark" to={productsPath}>Back to products</Link>
+            <h1 className="font-display text-3xl font-semibold">{editing ? "Edit product" : "Add product"}</h1>
+            {editing && <p className="break-words text-gray-700">{currentProduct?.product?.name || product.name}</p>}
+            <nav aria-label="Product sections" className="flex flex-wrap gap-3 text-sm font-semibold text-primary-dark">
+                {productSections.map(([id, label]) => <a key={id} href={"#" + id}>{label}</a>)}
+            </nav>
+        </header>
+        <form onSubmit={save} className="min-w-0 space-y-5">
+            <fieldset disabled={Boolean(busy)} aria-busy={Boolean(busy)} className="min-w-0 space-y-5">
+                <Section id="product-details" title="Product details">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                        {field("name", "Product name", { required: true })}
+                        {select("category", "Category", categories, { required: true, placeholder: "Choose category" })}
+                        {select("vendor", "Vendor (optional)", [{ value: "", label: "No vendor" }, ...vendors])}
+                        {select("requiresPrescription", "Prescription required", [{ value: "true", label: "Yes" }, { value: "false", label: "No" }], {
+                            required: true, placeholder: "Choose requirement", onChange: value => change("requiresPrescription", value === "true"),
+                        })}
                     </div>
-                </div>
-
-                {/* Right Column - Image Upload & Actions */}
-                <div className="min-w-0 space-y-6 lg:sticky lg:top-0 lg:col-span-5 lg:self-start">
-                    {/* Image Upload */}
-                    <div className="bg-white p-6 rounded-2xl border border-gray-200 shadow-sm transition-colors duration-200">
-                        <div className="flex items-center justify-between mb-3">
-                            <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-sm font-medium text-gray-700">Product images</span>
-                                <span aria-live="polite" aria-atomic="true" className="rounded-full bg-primary-pale px-2 py-0.5 text-xs font-semibold tabular-nums text-primary-dark">
-                                    {productData.images?.length || (productData.image && previewUrl ? 1 : 0)} images
-                                </span>
-                            </div>
-                            <div className="flex items-center gap-2">
-                                <label htmlFor="remove-background" className="text-xs font-medium text-gray-600">
-                                    Remove BG
-                                </label>
-                                <input id="remove-background"
-                                    type="checkbox"
-                                    checked={productData?.isRemoveBg}
-                                    onChange={(e) =>
-                                        setProductData((pre) => ({
-                                            ...pre,
-                                            isRemoveBg: e.target.checked,
-                                        }))
-                                    }
-                                    className="rounded border-gray-300 text-primary focus:ring-primary"
-                                />
-                            </div>
-                        </div>
-                        <div className="space-y-4">
-                            <button type="button" onClick={() => imageInputRef.current?.click()}
-                                className="group flex min-h-24 w-full items-center justify-center gap-3 rounded-xl border-2 border-dashed border-primary/40 bg-primary-pale/30 px-4 py-4 text-left transition-colors hover:border-primary hover:bg-primary-pale focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-dark">
-                                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white text-primary-dark"><ImageIcon size={22} aria-hidden="true" /></span>
-                                <span className="min-w-0"><span className="block text-sm font-semibold text-primary-dark">{productData.images?.length ? "Add more images" : "Choose images"}</span><span className="mt-1 block text-xs text-gray-600">JPG, PNG, WebP · Up to 5 MB each</span></span>
-                                <Plus size={20} className="shrink-0 text-primary-dark" aria-hidden="true" />
-                            </button>
-                            <input ref={imageInputRef} type="file" id="image" aria-label="Choose product images" hidden accept="image/jpeg,image/png,image/webp" multiple onChange={handleChange} />
-                            <p className="text-xs leading-5 text-gray-500">Select multiple images together, or add them one by one. Up to 5 new images per save. Image numbers match the variant image selector.</p>
-
-                            {/* Image Previews */}
-                            {productData?.images && productData.images.length > 0 && (
-                                <div className="min-w-0 space-y-2">
-                                    {productData.images.length > 1 && <div className="flex items-center justify-between gap-3">
-                                        <p className="text-xs text-gray-500">Swipe or use the arrows to browse images.</p>
-                                        <div className="flex shrink-0 gap-2">
-                                            {[-1, 1].map(direction => <button key={direction} type="button" aria-label={direction < 0 ? "Previous product images" : "Next product images"}
-                                                onClick={() => galleryRef.current?.scrollBy({ left: direction * Math.max(160, galleryRef.current.clientWidth * 0.8), behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" })}
-                                                className="flex h-11 w-11 items-center justify-center rounded-lg border border-gray-200 bg-white text-primary-dark hover:bg-primary-pale focus-visible:outline-2 focus-visible:outline-primary-dark">
-                                                {direction < 0 ? <ChevronLeft size={18} /> : <ChevronRight size={18} />}
-                                            </button>)}
-                                        </div>
-                                    </div>}
-                                <div ref={galleryRef} role="region" aria-label="Product image previews. Image numbers match the variant image selector." tabIndex={0}
-                                    className="product-image-strip flex min-w-0 max-w-full snap-x snap-proximity gap-3 overflow-x-auto overflow-y-hidden overscroll-x-contain rounded-lg pb-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-dark">
-                                    {productData.images.map((img, idx) => {
-                                        let imgUrl = "";
-                                        if (img instanceof File) {
-                                            imgUrl = URL.createObjectURL(img);
-                                        } else if (img.url) {
-                                            imgUrl = img.url; // New format
-                                        } else if (img.filePath) {
-                                            imgUrl = `${import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT}/${img.filePath}`;
-                                        }
-
-                                        return (
-                                            <figure key={idx} className="w-36 shrink-0 snap-start space-y-2 sm:w-40">
-                                                <figcaption className="text-xs font-semibold tabular-nums text-gray-600">Image {idx + 1}</figcaption>
-                                                <div className="relative aspect-square overflow-hidden rounded-lg border border-gray-200 bg-gray-50">
-                                                <img src={imgUrl} className="h-full w-full object-contain" alt={`Product image ${idx + 1}`} />
-                                                <button aria-label={`Remove image ${idx + 1}`}
-                                                    type="button"
-                                                    onClick={() => removeImage(idx)}
-                                                    className="absolute right-1.5 top-1.5 flex h-11 w-11 items-center justify-center rounded-lg bg-white/90 text-red-700 shadow-sm transition-colors hover:bg-red-50 focus-visible:outline-2 focus-visible:outline-primary-dark"
-                                                >
-                                                    <X size={14} />
-                                                </button>
-                                                </div>
-                                            </figure>
-                                        );
-                                    })}
-                                </div>
-                                </div>
-                            )}
-
-                            {/* Legacy Single Image Preview */}
-                            {(!productData?.images || productData.images.length === 0) && productData?.image && previewUrl && (
-                                <figure className="w-36 space-y-2 sm:w-40">
-                                    <figcaption className="text-xs font-semibold text-gray-600">Image 1</figcaption>
-                                    <div className="relative aspect-square overflow-hidden rounded-lg border border-gray-200 bg-gray-50">
-                                        <img src={previewUrl} className="h-full w-full object-contain" alt="Product image 1" />
-                                    </div>
-                                </figure>
-                            )}
-                        </div>
+                    <ProductAdditionalDetails product={product} onChange={change} busy={busy} detailVersion={detailVersion} />
+                </Section>
+                <Section id="pricing" title="Pricing">
+                    {structured ? <PublishedVariantPricing variants={product.variants} invalidPrice={invalidPrice} onChange={updateVariant} />
+                        : product.catalogMode !== "simple" && <ProductVariantsEditor variants={product.variants} isEditing={editing}
+                            showImages={false} onAdd={addVariant} onChange={updateVariant}
+                            onRemove={index => change("variants", product.variants.filter((_, at) => at !== index))} />}
+                    <div className="grid gap-3 sm:grid-cols-2">
+                        {!product.variants.length && field("price", "PKR price", { type: "number", min: "0", step: "0.01", required: true })}
+                        {!product.variants.length && (product.sku || product.catalogMode === "simple") && field("sku", "SKU", { readOnly: true, className: "bg-gray-50" })}
+                        {field("minPrice", "Minimum price (optional)", { type: "number", min: "0", step: "0.01" })}
+                        {field("maxPrice", "Maximum price (optional)", { type: "number", min: "0", step: "0.01" })}
                     </div>
-
-                    {/* Action Buttons */}
-                    <div className="flex flex-col gap-3">
-                        <Button
-                            type="submit"
-                            disabled={
-                                createProductLoading || updateProductLoading
-                            }
-                            className="w-full py-3 rounded-lg bg-primary text-white hover:bg-primary-dark transition-colors flex items-center justify-center gap-2 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
-                        >
-                            {createProductLoading || updateProductLoading ? (
-                                <>
-                                    <Loader
-                                        className="animate-spin"
-                                        size={18}
-                                    />
-                                    <span className="text-sm font-medium">
-                                        {isEditing
-                                            ? "Updating..."
-                                            : "Creating..."}
-                                    </span>
-                                </>
-                            ) : isEditing ? (
-                                <>
-                                    <Save size={18} />
-                                    <span className="text-sm font-medium">
-                                        Update Product
-                                    </span>
-                                </>
-                            ) : (
-                                <>
-                                    <Plus size={18} />
-                                    <span className="text-sm font-medium">
-                                        Create Product
-                                    </span>
-                                </>
-                            )}
-                        </Button>
-                        <button
-                            type="button"
-                            onClick={() => navigate(-1)}
-                            className="w-full py-3 text-sm font-medium text-gray-600 hover:text-gray-900 transition-colors"
-                        >
-                            Cancel
-                        </button>
+                </Section>
+                <Section id="images" title="Images"><ProductImages product={product} onUpload={upload} onRemove={removeImage} onChange={change} onVariantChange={updateVariant} /></Section>
+                <Section id="inventory" title="Inventory">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                        {field("stock", "Current stock", { type: "number", min: "0", step: "1", readOnly: editing, required: true, className: editing ? "bg-gray-50" : undefined })}
+                        {field("lowStock", "Low-stock alert at", { type: "number", min: "0", step: "1", required: true })}
                     </div>
+                    {structured && <ul className="divide-y divide-gray-100 text-sm">{product.variants.map((variant, index) => <li key={variant._id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <span className="min-w-0 break-words">{variantTitle(variant, index)} · {variant.stock} in stock</span>
+                        <label className="flex min-w-0 items-center gap-2">Low-stock alert at
+                            <Input className="max-w-24" type="number" min="0" step="1" value={variant.lowStock ?? ""}
+                                aria-label={"Low-stock alert for " + variantTitle(variant, index)} onChange={event => updateVariant(index, "lowStock", event.target.value)} />
+                        </label>
+                    </li>)}</ul>}
+                    {editing && <Link to={productsPath} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-dark underline">Adjust stock in All Products</Link>}
+                </Section>
+            </fieldset>
+            <footer className="space-y-3 rounded-xl border border-gray-200 bg-white p-4">
+                {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+                {busy && <p role="status" className="text-sm text-gray-700">{busy}</p>}
+                <div className="flex flex-wrap items-center gap-2">
+                    <Button type="submit" loading={busy === "Saving changes…"} disabled={Boolean(busy)}>{editing ? "Save changes" : "Create product"}</Button>
+                    <Button variant="outline" disabled={Boolean(busy)} onClick={() => navigate(productsPath)}>Cancel</Button>
+                    {editing && <Button variant="ghost" className="h-auto min-h-11 whitespace-normal" disabled={Boolean(busy)} onClick={reloadProduct}>Reload saved product (discard unsaved edits)</Button>}
                 </div>
-            </form>
-        </div>
-    );
-};
-
-export default AddProduct;
+            </footer>
+        </form>
+    </div>;
+}

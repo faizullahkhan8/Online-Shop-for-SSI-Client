@@ -1,6 +1,7 @@
 import { FormField, FieldLabel, FieldControl } from "../../UI/FormField";
 import { useEffect, useState } from "react";
 import { useAddUserFromAdmin, useGetAllUsers } from "../../api/hooks/user.api";
+import { roleLabels } from "../../utils/staffAccess";
 import {
     ShieldCheck,
     User,
@@ -122,6 +123,7 @@ const AddUserPage = () => {
                             <FieldControl
                                 required
                                 type="password"
+                                minLength={["admin", "user"].includes(form.role) ? undefined : 12}
                                 value={form.password}
                                 onChange={(e) =>
                                     setForm({
@@ -151,8 +153,7 @@ const AddUserPage = () => {
                                 }
                                 className="w-full bg-gray-50 border border-gray-200 rounded-lg py-2.5 pl-10 pr-4 text-sm text-gray-900 appearance-none focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent transition-all"
                             >
-                                <option value="user">User</option>
-                                <option value="admin">Admin</option>
+                                {Object.entries(roleLabels).map(([role, label]) => <option key={role} value={role}>{label}</option>)}
                             </FieldControl>
                         </div>
                     </FormField>

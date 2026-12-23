@@ -8,7 +8,13 @@ import { Link } from "react-router-dom";
 import { useGetAllCategories } from "../../api/hooks/category.api";
 import { useGetHomePage } from "../../api/hooks/homePage.api";
 
-const ICON_MAP = { Truck, Clock, RotateCcw, ShieldCheck, HelpCircle, Facebook, Instagram, Twitter, Youtube, Linkedin, Link: LinkIcon };
+const TikTok = ({ size }) => (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M16.6 0c.4 3.4 2.3 5.4 5.6 5.6v3.9a9.6 9.6 0 0 1-5.6-1.8v8.2a8.1 8.1 0 1 1-8.1-8.1c.4 0 .8 0 1.2.1v4a4.2 4.2 0 1 0 3 4V0h3.9Z" />
+    </svg>
+);
+
+const ICON_MAP = { Truck, Clock, RotateCcw, ShieldCheck, HelpCircle, Facebook, Instagram, Twitter, Youtube, Linkedin, TikTok, Link: LinkIcon };
 
 const DynamicIcon = ({ name, ...props }) => {
     const IconComponent = ICON_MAP[name] || ShieldCheck;
@@ -83,6 +89,7 @@ const Footer = ({ previewSections }) => {
                                     if (platform.includes("twitter") || platform === "x") iconName = "Twitter";
                                     if (platform.includes("youtube")) iconName = "Youtube";
                                     if (platform.includes("linkedin")) iconName = "Linkedin";
+                                    if (platform === "tiktok") iconName = "TikTok";
                                     const isExternal = social.url?.startsWith("http");
                                     return (
                                         <a key={`${social.platform}-${index}`} href={social.url || "#"} aria-label={social.platform} target={isExternal ? "_blank" : undefined} rel={isExternal ? "noreferrer" : undefined} className={`flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/[0.06] text-white/60 transition-all hover:-translate-y-0.5 hover:text-white ${social.color || ""}`}>

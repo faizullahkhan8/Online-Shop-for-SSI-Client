@@ -1,3 +1,4 @@
+import { usePendingActions } from "../hooks/usePendingActions";
 import { variantGallery } from "../utils/variantImages";
 import { PageLoading } from "../Components/UI/PageLoading";
 import { safeHtml } from "../utils/safeHtml";
@@ -15,7 +16,6 @@ import {
     Truck,
     Clock,
     MessageSquare,
-    Package,
 } from "lucide-react";
 import { useLocation, useNavigate, useParams, Link } from "react-router-dom";
 import { categoryPath } from "../utils/categoryPath";
@@ -26,13 +26,16 @@ import {
     useProductRecommendations
 } from "../api/hooks/product.api";
 import { getSizedImage, handleImageError } from "../utils/imageHelper";
-import { useGetProductReviews, useAddReview } from "../api/hooks/review.api";
+import { useGetProductReviews, useAddReview, useReviewEligibility } from "../api/hooks/review.api";
 import { useDispatch, useSelector, useStore } from "react-redux";
 import { addToCart } from "../store/slices/cartSlice";
 import { useGetWishlist, useAddToWishlist, useRemoveFromWishlist } from "../api/hooks/user.api";
 import StarRating from "../Components/UI/StarRating";
 import ProductCard from "../Components/ProductCard";
+import Pagination from "../Components/Pagination";
 import { toast } from "react-toastify";
+
+const hasRating = ({ rating }) => Number.isFinite(rating) && rating >= 1 && rating <= 5;
 
 const ProductDetailPage = () => {
     const { id: reference } = useParams();
@@ -52,21 +55,31 @@ const ProductDetailPage = () => {
     const [quantity, setQuantity] = useState(1);
     const [selectedVariantIndex, setSelectedVariantIndex] = useState(0);
     const [activeTab, setActiveTab] = useState("SPECIFICATION");
-    const [reviewFilter, setReviewFilter] = useState("all");
-    const [showReviewForm, setShowReviewForm] = useState(false);
-    const [newRating, setNewRating] = useState(5);
+    const [reviewQuery, setReviewQuery] = useState({ productId: id, page: 1, rating: "all" });
+    const reviewPage = reviewQuery.productId === id ? reviewQuery.page : 1;
+    const reviewFilter = reviewQuery.productId === id ? reviewQuery.rating : "all";
+    const [openReviewKey, setOpenReviewKey] = useState(null);
+    const [newRating, setNewRating] = useState(0);
     const [newComment, setNewComment] = useState("");
     const [activeImageIndex, setActiveImageIndex] = useState(0);
 
     const { data: recommendations } = useProductRecommendations(id);
     const boughtTogether = recommendations?.boughtTogether ?? [];
     const relatedProducts = recommendations?.related ?? [];
-    const { reviews, loading: reviewsLoading } = useGetProductReviews(id);
+    const {
+        reviews, pagination: reviewPagination, summary: reviewSummary, loading: reviewsLoading, isError: reviewsError,
+        isFetching: reviewsFetching, refetch: reloadReviews,
+    } = useGetProductReviews(id, { page: reviewPage, rating: reviewFilter === "all" ? undefined : reviewFilter });
     const { addReview, loading: submittingReview } = useAddReview();
 
     const dispatch = useDispatch();
     const store = useStore();
     const { user } = useSelector((state) => state.auth);
+    const reviewKey = `${id}:${user?._id || "guest"}`;
+    const showReviewForm = openReviewKey === reviewKey;
+    const reviewEligibility = useReviewEligibility(id, user?._id, showReviewForm);
+    const { run: runReview } = usePendingActions();
+    const { pending: wishlistPending, run: runWishlist } = usePendingActions();
     const { addToWishlist } = useAddToWishlist();
     const { removeFromWishlist } = useRemoveFromWishlist();
     const { data } = useGetWishlist();
@@ -83,31 +96,12 @@ const ProductDetailPage = () => {
 
     const isInWishlist = !!wishlistItems.find((item) => matchId(item, product));
 
-    const combinedReviews = useMemo(() => {
-        return reviews && reviews.length > 0 ? reviews : [];
-    }, [reviews]);
 
-    const filteredReviews = useMemo(() => {
-        if (reviewFilter === "all") return combinedReviews;
-        const targetRating = Number(reviewFilter);
-        return combinedReviews.filter((r) => Math.round(r.rating) === targetRating);
-    }, [combinedReviews, reviewFilter]);
-
-    // Review counts by star rating
-    const ratingCounts = useMemo(() => {
-        const counts = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0, total: combinedReviews.length };
-        combinedReviews.forEach((r) => {
-            const star = Math.max(1, Math.min(5, Math.round(r.rating || 5)));
-            counts[star] = (counts[star] || 0) + 1;
-        });
-        return counts;
-    }, [combinedReviews]);
-
-    const avgRating = useMemo(() => {
-        if (combinedReviews.length === 0) return 0;
-        const sum = combinedReviews.reduce((acc, r) => acc + (r.rating || 5), 0);
-        return (sum / combinedReviews.length).toFixed(1);
-    }, [combinedReviews]);
+    const { ratingCounts = {}, ratedCount = 0, reviewCount = 0, averageRating } = reviewSummary || {};
+    const avgRating = averageRating?.toFixed(1);
+    const reviewsUnavailable = reviewsError && !reviews.length;
+    const reviewCountLabel = `${reviewCount} ${reviewCount === 1 ? "review" : "reviews"}`;
+    const filterReviews = rating => setReviewQuery({ productId: id, page: 1, rating });
 
     const activeVariants = (product?.variants || []).filter((variant) => variant.active !== false);
     const selectedVariant = activeVariants[selectedVariantIndex] || null;
@@ -149,23 +143,13 @@ const ProductDetailPage = () => {
         const targetId = targetProduct._id || targetProduct.id;
         const isTargetInWishlist = !!wishlistItems.find((item) => matchId(item, targetProduct));
 
-        try {
-            if (isTargetInWishlist) {
-                await removeFromWishlist(targetId);
-            } else {
-                await addToWishlist(targetId);
-            }
-        } catch {
-            // Error is handled by mutation
-        }
+        await runWishlist(targetId, "Saving wishlist…", () =>
+            isTargetInWishlist ? removeFromWishlist(targetId) : addToWishlist(targetId));
     };
 
     const handleAddReviewSubmit = async (e) => {
         e.preventDefault();
-        if (!user) {
-            toast.warn("Please log in to write a review");
-            return;
-        }
+        if (reviewEligibility.data !== "eligible") return;
         if (newRating === 0) {
             toast.warn("Please select a rating");
             return;
@@ -174,15 +158,16 @@ const ProductDetailPage = () => {
             toast.warn("Please enter your review comment");
             return;
         }
-        const res = await addReview({
+        const res = await runReview(id, "Submitting review…", () => addReview({
             productId: id,
             rating: newRating,
             comment: newComment,
-        });
+        }));
         if (res?.success) {
             setNewComment("");
-            setNewRating(5);
-            setShowReviewForm(false);
+            setNewRating(0);
+            filterReviews("all");
+            setOpenReviewKey(null);
         }
     };
 
@@ -261,6 +246,8 @@ const ProductDetailPage = () => {
                     <div className="lg:col-span-6 h-full bg-white rounded-2xl border border-gray-200/90 p-6 sm:p-8 shadow-xs relative flex flex-col items-center min-h-[420px] group">
                         {/* Wishlist Button */}
                         <button
+                            disabled={Boolean(wishlistPending[id])}
+                            aria-busy={Boolean(wishlistPending[id])}
                             onClick={() => handleWishlist(product)}
                             aria-label="Add to Wishlist"
                             className={`absolute top-4 right-4 z-10 w-9 h-9 flex items-center justify-center rounded-full transition-all duration-200 shadow-xs border ${isInWishlist
@@ -268,12 +255,13 @@ const ProductDetailPage = () => {
                                     : "bg-white text-gray-400 hover:text-red-500 border-gray-200 hover:border-red-200"
                                 }`}
                         >
-                            <Heart
+                            {wishlistPending[id] ? <Loader2 size={16} aria-hidden="true" className="motion-safe:animate-spin" /> : <Heart
                                 size={18}
                                 fill={isInWishlist ? "currentColor" : "none"}
-                            />
+                            />}
                         </button>
 
+                        <span role="status" className="sr-only">{Object.values(wishlistPending).find(Boolean)}</span>
                         {/* Product Image */}
                         <div className="w-full flex-1 flex flex-col items-center justify-center overflow-hidden min-h-0">
                             {(() => {
@@ -284,7 +272,8 @@ const ProductDetailPage = () => {
                                 return mainImage ? (
                                     <div className="w-full h-[260px] sm:h-[290px] flex items-center justify-center">
                                         <img
-                                            src={mainImage.url || `${import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT}/${mainImage.filePath}`}
+                                            {...getSizedImage(mainImage.url || mainImage.filePath, "product", [360, 540, 720, 960], "(max-width: 639px) 90vw, 480px")}
+                                            fetchPriority="high"
                                             alt={product?.name}
                                             onError={(e) => handleImageError(e, "product")}
                                             className="max-h-full max-w-full object-contain transition-transform duration-300 group-hover:scale-105"
@@ -312,7 +301,9 @@ const ProductDetailPage = () => {
                                                 }`}
                                         >
                                             <img
-                                                src={img.url || `${import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT}/${img.filePath}`}
+                                                {...getSizedImage(img.url || img.filePath, "product", [144])}
+                                                loading="lazy"
+                                                decoding="async"
                                                 alt={`Thumbnail ${idx}`}
                                                 onError={(e) => handleImageError(e, "product")}
                                                 className="w-full h-full object-cover"
@@ -349,6 +340,7 @@ const ProductDetailPage = () => {
                                 <h1 className="text-xl sm:text-2xl font-bold text-gray-900 leading-snug">
                                     {product.name}
                                 </h1>
+                                {product.requiresPrescription && <p className="mt-2 text-sm font-semibold text-primary-dark">Prescription required</p>}
                                 {isOutOfStock && (
                                     <span className="shrink-0 bg-red-100 text-red-600 font-bold text-xs px-2.5 py-1 rounded-md border border-red-200 mt-1">
                                         Out of Stock
@@ -358,48 +350,29 @@ const ProductDetailPage = () => {
 
                             {/* Ratings & Reviews Link */}
                             <div className="flex items-center gap-2 mb-3.5">
-                                <StarRating
+                                {ratedCount > 0 && <StarRating
                                     rating={Number(avgRating)}
                                     readonly
                                     size={16}
                                     activeColor="text-[#74AA34]"
                                     inactiveColor="text-gray-200"
-                                />
+                                />}
                                 <button
                                     onClick={scrollToReviews}
                                     className="text-xs font-semibold text-[#74AA34] hover:underline cursor-pointer"
                                 >
-                                    {combinedReviews.length ? `(${combinedReviews.length} reviews)` : "No reviews yet"}
+                                    {reviewSummary ? (reviewCount ? reviewCountLabel : "No reviews yet") : reviewsLoading ? "Loading reviews…" : "Reviews unavailable"}
                                 </button>
                             </div>
 
-                            {/* Brand Line */}
-                            <div className="text-xs sm:text-sm text-gray-600 mb-4 flex items-center gap-4 flex-wrap">
-                                {product?.vendor && (
-                                    <div className="flex items-center gap-2 px-3 py-1.5 bg-gray-50 border border-gray-100 rounded-lg shrink-0">
-                                        <Package size={14} className="text-gray-400" />
-                                        <span className="text-xs font-bold text-gray-700 tracking-wide">
-                                            {typeof product.vendor === 'object' ? product.vendor.name : product.vendor}
-                                        </span>
-                                    </div>
-                                )}
-                                {product?.productType && (
-                                    <div className="flex items-center gap-1.5">
-                                        <span className="font-medium text-gray-500">Type:</span>
-                                        <span className="font-semibold text-gray-700 bg-gray-100 px-2 py-0.5 rounded text-xs">
-                                            {product.productType}
-                                        </span>
-                                    </div>
-                                )}
-                                {!product?.vendor && !product?.productType && (
-                                    <div className="flex items-center gap-1.5">
-                                        <span className="font-medium text-gray-500">Brand:</span>
-                                        <span className="font-semibold text-[#74AA34] bg-[#F4F8EE] px-2 py-0.5 rounded text-xs">
-                                            Generic
-                                        </span>
-                                    </div>
-                                )}
-                            </div>
+                            {product?.productType && (
+                                <div className="mb-4 flex flex-wrap items-center gap-1.5 text-xs sm:text-sm">
+                                    <span className="font-medium text-gray-500">Type:</span>
+                                    <span className="rounded bg-gray-100 px-2 py-0.5 text-xs font-semibold text-gray-700">
+                                        {product.productType}
+                                    </span>
+                                </div>
+                            )}
 
                             {/* Price Line */}
                             <div className="flex items-baseline gap-3 mb-4 pb-4 border-b border-gray-100">
@@ -615,7 +588,15 @@ const ProductDetailPage = () => {
                         </h2>
 
                         <button
-                            onClick={() => setShowReviewForm(!showReviewForm)}
+                            type="button"
+                            aria-expanded={showReviewForm}
+                            onClick={() => {
+                                if (!showReviewForm) {
+                                    setNewRating(0);
+                                    setNewComment("");
+                                }
+                                setOpenReviewKey(showReviewForm ? null : reviewKey);
+                            }}
                             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#74AA34] hover:bg-[#629329] text-white text-xs font-bold uppercase tracking-wider transition-all self-start shadow-xs cursor-pointer"
                         >
                             <MessageSquare size={15} />
@@ -624,7 +605,19 @@ const ProductDetailPage = () => {
                     </div>
 
                     {/* Review Submission Form (Expandable) */}
-                    {showReviewForm && (
+                    {showReviewForm && reviewEligibility.data !== "eligible" && (
+                        <div className="rounded-2xl border border-gray-200 bg-white p-5 text-sm text-gray-700">
+                            {!user && "Sign in to review a product after it has been delivered to you."}
+                            {user && reviewEligibility.isPending && <span role="status">Checking your order history…</span>}
+                            {user && reviewEligibility.isError && <div role="alert">
+                                Could not check whether you can review this product.{" "}
+                                <button type="button" className="font-semibold text-primary-dark underline" onClick={() => reviewEligibility.refetch()}>Try again</button>
+                            </div>}
+                            {user && reviewEligibility.data === "purchase_required" && "You can review this product after it has been delivered to you."}
+                            {user && reviewEligibility.data === "already_reviewed" && "You already reviewed this product."}
+                        </div>
+                    )}
+                    {showReviewForm && reviewEligibility.data === "eligible" && (
                         <div className="bg-white p-6 sm:p-8 rounded-2xl border border-[#D5EAC3] shadow-xs">
                             <h4 className="text-base font-bold text-gray-900 mb-4">
                                 Share Your Experience
@@ -649,6 +642,7 @@ const ProductDetailPage = () => {
                                         value={newComment}
                                         onChange={(e) => setNewComment(e.target.value)}
                                         rows={3}
+                                        maxLength={1000}
                                         placeholder="Write your thoughts about product authenticity, packaging, or delivery..."
                                         className="w-full bg-gray-50 border border-gray-200 rounded-xl p-3 text-xs sm:text-sm focus:bg-white focus:ring-2 focus:ring-[#74AA34]/30 focus:border-[#74AA34] outline-none transition-all"
                                         required
@@ -657,7 +651,7 @@ const ProductDetailPage = () => {
 
                                 <button
                                     type="submit"
-                                    disabled={submittingReview}
+                                    disabled={submittingReview || newRating === 0}
                                     className="px-6 py-2.5 bg-[#74AA34] text-white font-bold text-xs uppercase tracking-wider rounded-xl hover:bg-[#629329] disabled:opacity-50 transition-all flex items-center gap-2 cursor-pointer"
                                 >
                                     {submittingReview ? (
@@ -674,13 +668,13 @@ const ProductDetailPage = () => {
                     )}
 
                     {/* Ratings Breakdown Summary Card */}
-                    <div className="bg-white rounded-2xl border border-gray-200/90 p-6 sm:p-8 shadow-xs">
+                    {ratedCount > 0 && <div className="bg-white rounded-2xl border border-gray-200/90 p-6 sm:p-8 shadow-xs">
                         <div className="grid grid-cols-1 md:grid-cols-12 gap-8 items-center">
                             {/* Score Box */}
                             <div className="md:col-span-4 flex flex-col items-center justify-center p-4 border-b md:border-b-0 md:border-r border-gray-100">
                                 <div className="flex items-center gap-3 mb-2">
                                     <span className="text-4xl sm:text-5xl font-black text-gray-900">
-                                        {combinedReviews.length ? avgRating : "—"}
+                                        {avgRating}
                                     </span>
                                     <span className="bg-[#74AA34] text-white text-xs font-bold px-2.5 py-1 rounded-md">
                                         Review
@@ -696,20 +690,15 @@ const ProductDetailPage = () => {
                                     />
                                 </div>
                                 <p className="text-xs text-gray-500 font-medium">
-                                    {combinedReviews.length ? `Based on ${combinedReviews.length} customer reviews` : "No reviews yet"}
+                                    Based on {ratedCount} {ratedCount === 1 ? "rating" : "ratings"}
                                 </p>
                             </div>
 
                             {/* Rating Progress Bars (5 Star to 1 Star) */}
                             <div className="md:col-span-8 space-y-2.5">
                                 {[5, 4, 3, 2, 1].map((stars) => {
-                                    const count = ratingCounts[stars] || 0;
-                                    const percentage =
-                                        ratingCounts.total > 0
-                                            ? Math.round((count / ratingCounts.total) * 100)
-                                            : stars === 5
-                                                ? 80
-                                                : 10;
+                                    const count = ratingCounts[stars];
+                                    const percentage = (count / ratedCount) * 100;
                                     return (
                                         <div key={stars} className="flex items-center gap-3 text-xs">
                                             {/* Stars display */}
@@ -728,7 +717,7 @@ const ProductDetailPage = () => {
                                             <div className="flex-1 h-2.5 bg-gray-100 rounded-full overflow-hidden">
                                                 <div
                                                     className="h-full bg-[#74AA34] rounded-full transition-all duration-500"
-                                                    style={{ width: `${Math.max(percentage, count > 0 ? 8 : 0)}%` }}
+                                                    style={{ width: `${percentage}%` }}
                                                 />
                                             </div>
 
@@ -745,18 +734,18 @@ const ProductDetailPage = () => {
                         {/* Star Rating Filter Pills */}
                         <div className="mt-8 pt-6 border-t border-gray-100 flex items-center gap-2 sm:gap-3 flex-wrap">
                             <button
-                                onClick={() => setReviewFilter("all")}
+                                onClick={() => filterReviews("all")}
                                 className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all border cursor-pointer ${reviewFilter === "all"
                                         ? "bg-[#74AA34] text-white border-[#74AA34]"
                                         : "bg-white text-gray-600 border-gray-200 hover:border-[#74AA34]"
                                     }`}
                             >
-                                ★ All ({combinedReviews.length})
+                                ★ All ({reviewCount})
                             </button>
                             {[5, 4, 3, 2, 1].map((star) => (
                                 <button
                                     key={star}
-                                    onClick={() => setReviewFilter(star.toString())}
+                                    onClick={() => filterReviews(star.toString())}
                                     className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all border cursor-pointer ${reviewFilter === star.toString()
                                             ? "bg-[#74AA34] text-white border-[#74AA34]"
                                             : "bg-white text-gray-600 border-gray-200 hover:border-[#74AA34]"
@@ -766,7 +755,7 @@ const ProductDetailPage = () => {
                                 </button>
                             ))}
                         </div>
-                    </div>
+                    </div>}
 
                     {/* Review Cards List */}
                     <div className="space-y-3">
@@ -775,14 +764,22 @@ const ProductDetailPage = () => {
                                 <Loader2 className="animate-spin text-[#74AA34] mx-auto mb-2" size={28} />
                                 <span className="text-xs text-gray-500">Loading reviews...</span>
                             </div>
-                        ) : filteredReviews.length === 0 ? (
+                        ) : reviewsUnavailable ? (
+                            <div className="rounded-2xl border border-gray-200 p-8 text-center">
+                                <p role="status" className="text-sm text-gray-600">Could not load reviews.</p>
+                                <button type="button" disabled={reviewsFetching} onClick={() => reloadReviews()}
+                                    className="mt-2 min-h-11 px-3 text-sm font-semibold text-primary-dark underline disabled:opacity-50">
+                                    {reviewsFetching ? "Loading reviews…" : "Try again"}
+                                </button>
+                            </div>
+                        ) : !reviews.length ? (
                             <div className="bg-white p-8 rounded-2xl border border-dashed border-gray-200 text-center">
                                 <p className="text-xs text-gray-500">
-                                    No reviews matching this star filter.
+                                    {reviewCount ? "No reviews match this star filter." : "No reviews yet. Be the first to write one."}
                                 </p>
                             </div>
                         ) : (
-                            filteredReviews.map((rev) => (
+                            reviews.map((rev) => (
                                 <div
                                     key={rev._id}
                                     className="bg-white rounded-2xl border border-gray-200/90 p-5 sm:p-6 shadow-2xs space-y-2 hover:border-[#D0E6BD] transition-all"
@@ -796,8 +793,9 @@ const ProductDetailPage = () => {
                                                 <h4 className="text-xs sm:text-sm font-bold text-gray-900">
                                                     {rev.name}
                                                 </h4>
-                                                <span className="text-xs text-gray-400">
-                                                    {new Date(rev.createdAt || "2024-01-01T00:00:00Z").toLocaleDateString(
+                                                {rev.verifiedPurchase && <p className="text-xs font-medium text-primary-dark">Verified purchase</p>}
+                                                {rev.createdAt && <span className="text-xs text-gray-400">
+                                                    {new Date(rev.createdAt).toLocaleDateString(
                                                         "en-US",
                                                         {
                                                             month: "short",
@@ -805,17 +803,17 @@ const ProductDetailPage = () => {
                                                             year: "numeric",
                                                         },
                                                     )}
-                                                </span>
+                                                </span>}
                                             </div>
                                         </div>
 
-                                        <StarRating
-                                            rating={rev.rating || 5}
+                                        {hasRating(rev) && <StarRating
+                                            rating={rev.rating}
                                             readonly
                                             size={14}
                                             activeColor="text-[#74AA34]"
                                             inactiveColor="text-gray-200"
-                                        />
+                                        />}
                                     </div>
 
                                     <p className="text-xs sm:text-sm text-gray-600 leading-relaxed pt-1">
@@ -825,6 +823,8 @@ const ProductDetailPage = () => {
                             ))
                         )}
                     </div>
+                    {!reviewsLoading && <Pagination compact currentPage={reviewPagination?.page} totalPages={reviewPagination?.totalPages}
+                        onPageChange={page => setReviewQuery({ productId: id, page, rating: reviewFilter })} />}
                 </div>
 
                 {relatedProducts.length > 0 && (

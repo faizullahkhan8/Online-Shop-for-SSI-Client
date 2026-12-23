@@ -8,26 +8,29 @@ import { useLoginUser } from "../../api/hooks/user.api";
 import { toast } from "react-toastify";
 import PasswordField from "./PasswordField.jsx";
 
-    const LoginModal = ({ isOpen, onClose, onSwitchToRegister, onRequireVerification }) => {
+    const LoginModal = ({ isOpen, onClose, onSuccess, onSwitchToRegister, onRequireVerification, checkout, initialIdentifier = "", onForgotPassword }) => {
         const panelRef = useRef(null);
     useDialog(isOpen, onClose, panelRef);
     const dispatch = useDispatch();
         const { loginUser } = useLoginUser();
 
         const [loading, setLoading] = useState(false);
+        const loginPending = useRef(false);
 
         // Form State
-        const [identifier, setIdentifier] = useState("");
+        const [identifier, setIdentifier] = useState(initialIdentifier);
         const [password, setPassword] = useState("");
 
 
         const handleCompleteLogin = async (e) => {
             e.preventDefault();
+            if (loginPending.current) return;
             if (!identifier || !password) {
                 toast.error("Please enter both email/phone and password.");
                 return;
             }
             
+            loginPending.current = true;
             setLoading(true);
             try {
                 // We pass both as identifier, backend checks if it's email or phone
@@ -45,15 +48,16 @@ import PasswordField from "./PasswordField.jsx";
                 
                 if (response?.success) {
                     dispatch(loginSuccess(response.user));
-                    onClose();
+                    onSuccess();
                 } else if (response?.error?.userId) {
                     if (onRequireVerification) {
-                        onRequireVerification(response.error.userId);
+                        onRequireVerification(response.error.userId, response.error.channel);
                     }
                 }
             } catch {
                 toast.error("Login failed.");
             } finally {
+                loginPending.current = false;
                 setLoading(false);
             }
         };
@@ -85,7 +89,7 @@ import PasswordField from "./PasswordField.jsx";
                             Welcome Back
                         </h2>
                         <p className="text-gray-500 text-sm font-bold mt-2">
-                            Log in to access your orders and prescriptions.
+                            {checkout ? "Log in to continue to checkout." : "Log in to access your orders and prescriptions."}
                         </p>
                     </div>
 
@@ -110,6 +114,15 @@ import PasswordField from "./PasswordField.jsx";
                             placeholder="Enter your password" value={password}
                             onChange={event => setPassword(event.target.value)} disabled={loading} />
 
+                        {onForgotPassword && (
+                            <div className="flex justify-end">
+                                <button type="button" disabled={loading} onClick={onForgotPassword}
+                                    className="min-h-11 px-2 text-sm font-bold text-primary-dark hover:underline disabled:opacity-50">
+                                    Forgot password?
+                                </button>
+                            </div>
+                        )}
+
                         <button
                             type="submit"
                             disabled={loading || !identifier || !password}
@@ -133,6 +146,7 @@ import PasswordField from "./PasswordField.jsx";
                                 <button
                                     type="button"
                                     onClick={onSwitchToRegister}
+                                    disabled={loading}
                                     className="text-primary hover:text-primary-dark transition-colors cursor-pointer"
                                 >
                                     Sign up

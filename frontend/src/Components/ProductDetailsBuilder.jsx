@@ -24,14 +24,13 @@ export default function ProductDetailsBuilder({ details = [], onChange }) {
 
     const updateTitle = (index, newTitle) => {
         const updated = [...details];
-        updated[index].title = newTitle;
+        updated[index] = { ...updated[index], title: newTitle };
         onChange(updated);
     };
 
     const updateContent = (index, { html, json }) => {
         const updated = [...details];
-        updated[index].contentHTML = html;
-        updated[index].contentJSON = json;
+        updated[index] = { ...updated[index], contentHTML: html, contentJSON: json };
         onChange(updated);
     };
 
@@ -39,15 +38,15 @@ export default function ProductDetailsBuilder({ details = [], onChange }) {
         <div className="space-y-4">
             {details.map((section, idx) => (
                 <div key={idx} className="p-4 border border-gray-200 rounded-xl bg-gray-50/50 shadow-sm relative group">
-                    <div className="flex items-center gap-2 mb-3">
+                    <div className="mb-3 flex flex-wrap items-center gap-2">
                         <input
                             type="text"
                             value={section.title}
                             onChange={(e) => updateTitle(idx, e.target.value)}
                             placeholder="e.g. USAGE AND SAFETY"
-                            className="flex-1 text-sm font-bold text-gray-900 bg-white border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+                            className="min-w-0 flex-1 text-sm font-bold text-gray-900 bg-white border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
                         />
-                        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <div className="flex shrink-0 items-center gap-1">
                             <button type="button" onClick={() => moveSection(idx, -1)} className="p-1.5 text-gray-500 hover:text-gray-900 hover:bg-gray-200 rounded"><ArrowUp size={16} /></button>
                             <button type="button" onClick={() => moveSection(idx, 1)} className="p-1.5 text-gray-500 hover:text-gray-900 hover:bg-gray-200 rounded"><ArrowDown size={16} /></button>
                             <button aria-label="Remove item" type="button" onClick={() => removeSection(idx)} className="p-1.5 text-red-500 hover:text-red-700 hover:bg-red-100 rounded ml-1"><X size={16} /></button>

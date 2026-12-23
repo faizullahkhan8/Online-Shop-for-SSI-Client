@@ -14,18 +14,19 @@ export const nonNegativeAmount = (value, name) => {
 const coordinate = (value, limit) => ["number", "string"].includes(typeof value) && value !== null && value !== undefined &&
     value !== "" && Number.isFinite(Number(value)) && Math.abs(Number(value)) <= limit;
 
-const normalizeCity = (city) => String(city || "").toLowerCase()
-    .replace(/\b(division|district|city|tehsil|town|cantt|cantonment)\b/g, "")
-    .replace(/\s+/g, " ").trim();
+export const normalizeShippingCity = city => String(city || "").normalize("NFKC").toLowerCase()
+    .replace(/\s+/g, " ").trim().replace(/(?: (?:division|district|city|tehsil))+$/, "");
 
 export const calculateOrderCharges = (settings, subtotal, recipient) => {
     const taxAmount = money(nonNegativeAmount(settings.taxAmount ?? 0, "Tax"));
     const shippingMethod = settings.shippingMethod || "standard";
     let shippingFee = nonNegativeAmount(settings.shippingFee ?? 0, "Shipping");
     const config = settings.advancedShipping;
+    const city = normalizeShippingCity(recipient.city);
+    const radiusEnabled = Boolean(config?.freeDeliveryEnabled);
 
     let distance = null;
-    if (shippingMethod !== "pickup" && (config?.calculationMethod === "distance" || config?.freeDeliveryEnabled)) {
+    if (shippingMethod !== "pickup" && (config?.calculationMethod === "distance" || radiusEnabled)) {
         const store = config.storeLocation;
         if (!coordinate(store?.lat, 90) || !coordinate(store?.lng, 180) ||
             !coordinate(recipient.lat, 90) || !coordinate(recipient.lng, 180)) {
@@ -42,11 +43,7 @@ export const calculateOrderCharges = (settings, subtotal, recipient) => {
     if (config?.calculationMethod === "percentage") {
         shippingFee = subtotal * nonNegativeAmount(config.percentageRate ?? 0, "Shipping rate") / 100;
     } else if (config?.calculationMethod === "city_based") {
-        const city = normalizeCity(recipient.city);
-        const rule = config.cityRates?.find((entry) => {
-            const candidate = normalizeCity(entry.city);
-            return city && candidate && (city === candidate || city.includes(candidate) || candidate.includes(city));
-        });
+        const rule = city && config.cityRates?.find(entry => normalizeShippingCity(entry.city) === city);
         if (rule) shippingFee = nonNegativeAmount(rule.fee, "City shipping fee");
     } else if (config?.calculationMethod === "distance" && shippingMethod !== "pickup") {
         shippingFee = distance * nonNegativeAmount(config.distanceRatePerKm ?? 0, "Distance shipping rate");
@@ -61,10 +58,11 @@ export const calculateOrderCharges = (settings, subtotal, recipient) => {
         }
     }
     // The local free-delivery promise takes precedence over paid overrides.
-    if (config?.freeDeliveryEnabled && shippingMethod !== "pickup") {
+    if (radiusEnabled && shippingMethod !== "pickup") {
         const radius = nonNegativeAmount(config.freeDeliveryRadiusKm ?? 3, "Free-delivery radius");
         if (radius < 0.01) throw new ErrorResponse("Free-delivery radius must be at least 0.01 km", 400);
-        if (distance <= radius + 1e-9) shippingFee = 0;
+        const eligibleCity = !config.freeDeliveryCities?.length || (city && config.freeDeliveryCities.some(entry => normalizeShippingCity(entry) === city));
+        if (eligibleCity && distance <= radius + 1e-9) shippingFee = 0;
     }
     return { taxAmount, shippingMethod, shippingFee: shippingMethod === "pickup" ? 0 : Math.round(shippingFee) };
 };

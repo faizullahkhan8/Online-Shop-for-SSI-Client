@@ -4,9 +4,10 @@ import { authorize, isAuth } from "../middlewares/auth.middleware.js";
 import { consumeLimit } from "../middlewares/securityLimits.js";
 import { contactStatuses } from "../models/contactEnquiry.model.js";
 import { ErrorResponse } from "../utils/ErrorResponse.js";
+import { supportRoles } from "../utils/staffRoles.js";
 
 const router = Router();
-const admin = [isAuth, authorize("admin")];
+const support = [isAuth, authorize(supportRoles)];
 const uuidPattern = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const fields = [
@@ -54,7 +55,7 @@ router.post("/", async (req, res) => {
     return res.status(201).json({ success: true });
 });
 
-router.get("/", ...admin, async (req, res) => {
+router.get("/", ...support, async (req, res) => {
     res.set("Cache-Control", "no-store");
     const { status, page = "1" } = req.query;
     if ((status !== undefined && !contactStatuses.includes(status)) ||
@@ -73,7 +74,7 @@ router.get("/", ...admin, async (req, res) => {
     res.json({ entries, totalPages: Math.max(1, Math.ceil(total / pageSize)) });
 });
 
-router.patch("/:id", ...admin, async (req, res) => {
+router.patch("/:id", ...support, async (req, res) => {
     res.set("Cache-Control", "no-store");
     const { id } = req.params;
     const { status, expectedStatus } = req.body || {};

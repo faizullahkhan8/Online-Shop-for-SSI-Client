@@ -1,5 +1,18 @@
 import { Schema, SchemaTypes, Types } from "mongoose";
 
+const returnRequestSchema = new Schema({
+    _id: { type: String, required: true },
+    itemId: { type: Schema.Types.ObjectId, required: true },
+    kind: { type: String, enum: ["return", "exchange"], required: true },
+    quantity: { type: Number, required: true },
+    reason: { type: String, required: true },
+    status: { type: String, enum: ["requested", "approved", "received", "completed", "rejected"], default: "requested" },
+    disposition: { type: String, enum: ["quarantine", "restock"] },
+    decisionNote: String,
+    replacementReference: String,
+    refundAmount: Number,
+}, { timestamps: true });
+
 const orderSchema = new Schema(
     {
         prescriptionId: { type: Schema.Types.ObjectId, ref: "Prescription" },
@@ -10,6 +23,7 @@ const orderSchema = new Schema(
         history: [{ action: String, actor: Schema.Types.ObjectId, at: Date, from: String, to: String, reference: String, reason: String }],
         checkoutKey: { type: String, select: false },
         checkoutHash: { type: String, select: false },
+        prescriptionId: { type: Schema.Types.ObjectId, ref: "Prescription" },
         userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
         recipient: {
             name: {
@@ -63,6 +77,7 @@ const orderSchema = new Schema(
                     required: true,
                 },
                 snapshotSource: { type: String, enum: ["checkout", "legacy_catalog", "unavailable"] },
+                requiresPrescription: Boolean,
                 name: String,
                 sku: String,
                 packSize: String,
@@ -102,6 +117,8 @@ const orderSchema = new Schema(
             },
         ],
         originalGrandTotal: Number,
+        deliveredAt: Date,
+        returnRequests: [returnRequestSchema],
         grandTotal: {
             type: Number,
             required: true,
@@ -119,7 +136,7 @@ const orderSchema = new Schema(
             default: "standard",
         },
         refundDue: { type: Number, default: 0 },
-        refunds: [{ amount: Number, reference: String, recordedBy: { type: Schema.Types.ObjectId, ref: "User" }, recordedAt: Date }],
+        refunds: [{ amount: Number, reference: String, recordedBy: { type: Schema.Types.ObjectId, ref: "User" }, recordedAt: Date, returnRequestId: String }],
         payment: {
             paidAmount: Number,
             recordedBy: Schema.Types.ObjectId,
@@ -163,4 +180,8 @@ const orderSchema = new Schema(
 
 orderSchema.index({ checkoutKey: 1 }, { unique: true, partialFilterExpression: { checkoutKey: { $type: "string" } } });
 orderSchema.index({ status: 1, "items.product": 1, createdAt: -1 });
+orderSchema.index({ userId: 1, status: 1, "items.product": 1 });
+orderSchema.index({ isDeleted: 1, createdAt: -1, _id: -1 });
+orderSchema.index({ userId: 1, isDeleted: 1, createdAt: -1, _id: -1 });
+orderSchema.index({ "returnRequests.status": 1, isDeleted: 1 });
 export default orderSchema;

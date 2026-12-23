@@ -7,7 +7,9 @@ import { io as connectSocket } from "socket.io-client";
 import { randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
 import * as db from "../config/localDb.js";
-import { getIO } from "../config/socket.js";
+import {
+    emitNewOrder, emitNewPrescription, emitOrderStatusUpdate, emitPrescriptionStatusUpdate, getIO, SOCKET_EVENTS, SOCKET_ROOMS,
+} from "../config/socket.js";
 import { decrypt } from "../utils/encryption.js";
 import { sendSMS } from "../utils/smsService.js";
 
@@ -28,8 +30,9 @@ async function login(user) {
     return result;
 }
 async function product(stock = 10) {
-    const category = await db.getLocalCategoryModel().create({ name: `test-category-${++number}` });
-    return db.getLocalProductModel().create({ name: `Test product ${number}`, price: 100,
+    const fixtureNumber = ++number;
+    const category = await db.getLocalCategoryModel().create({ name: `test-category-${fixtureNumber}` });
+    return db.getLocalProductModel().create({ name: `Test product ${fixtureNumber}`, price: 100,
         category: category._id, stock, lowStock: 2 });
 }
 function orderPayload(item, extra = {}) {
@@ -44,9 +47,9 @@ function assertSafe(value) {
         assertSafe(nested);
     }
 }
-async function socket(cookie) {
-    const client = connectSocket(base, { transports: ["websocket"], forceNew: true,
-        reconnection: false, timeout: 3000, extraHeaders: cookie ? { Cookie: cookie } : {} });
+async function socket(cookie, { headers, transports = ["websocket"] } = {}) {
+    const client = connectSocket(base, { transports, forceNew: true,
+        reconnection: false, timeout: 3000, extraHeaders: { ...headers, ...(cookie ? { Cookie: cookie } : {}) } });
     sockets.push(client);
     await Promise.race([
         once(client, "connect"),
@@ -120,6 +123,137 @@ describe("P1 and P2 account, shopping, reporting, and socket regressions", { con
         assert.equal((await request(`${path}/${key}`, { ...update, ...adminOptions, body: { ...update.body, status: "in-progress" } })).status, 409);
         assert.equal((await request(`${path}?status=new`, adminOptions)).body.entries.length, 0);
         assert.equal((await request(`${path}?status=resolved`, adminOptions)).body.entries[0]._id, key);
+    });
+
+    it("publishes private drafts once with selected SKUs, stable media and zero opening stock", async () => {
+        const { getImageKit } = await import("../config/imagekit.js");
+        process.env.IMAGEKIT_PUBLIC_KEY ||= "public_test";
+        process.env.IMAGEKIT_PRIVATE_KEY ||= "private_test";
+        process.env.IMAGEKIT_URL_ENDPOINT ||= "https://ik.imagekit.io/test";
+        const files = getImageKit().files;
+        const uploadOriginal = files.upload;
+        const sharp = (await import("sharp")).default;
+        const pixels = await sharp({ create: { width: 2, height: 2, channels: 3, background: "white" } }).png().toBuffer();
+        let providerCalls = 0;
+        let rejectUpload = false;
+        files.upload = async () => {
+            providerCalls++;
+            if (rejectUpload) { rejectUpload = false; throw new Error("simulated provider failure"); }
+            return { fileId: `test-media-${providerCalls}`, filePath: `/test-${providerCalls}.webp`, url: `https://ik.imagekit.io/test/test-${providerCalls}.webp` };
+        };
+        const category = await db.getLocalCategoryModel().create({ name: "Catalog draft test" });
+        const common = { category: String(category._id), description: "Draft description", requiresPrescription: false };
+        const Product = db.getLocalProductModel();
+        const draftOwner = await db.getLocalUserModel().create({ name: "Catalog draft admin", email: "catalog-draft-admin@example.test",
+            role: "admin", password: "local-test-password", isPhoneVerified: true });
+        const options = { cookie: (await login(draftOwner)).cookie };
+        const save = (path, data, revision = 0) => request(path, { ...options, method: "PUT", body: { data, revision } });
+        const publish = (path, revision, auth = options) => request(path + "/publish", { ...auth, method: "POST", body: { revision } });
+        const image = async (path, id) => {
+            const form = new FormData();
+            form.append("image", new Blob([pixels], { type: "image/png" }), "catalog.png");
+            const response = await fetch(base + "/api" + path + "/images/" + id, { method: "PUT", headers: options, body: form });
+            return { status: response.status, body: await response.json() };
+        };
+        try {
+            const simplePath = "/products/drafts/" + randomUUID();
+            const simpleCover = randomUUID();
+            const simple = { ...common, mode: "simple", name: "Draft Simple Medicine", sku: " test-simple ", price: "100.25",
+                slug: "custom-simple-medicine", productType: "Tablets", badges: ["Featured"],
+                details: [{ title: "Ingredients", contentHTML: "<p><strong>Example</strong></p><script>ignored()</script>", contentJSON: "" }] };
+            assert.equal((await save(simplePath, simple)).body.draft.revision, 1);
+            assert.equal((await save(simplePath, simple)).body.draft.revision, 1);
+            const reopened = (await request(simplePath, options)).body.draft.data;
+            assert.equal(reopened.slug, simple.slug);
+            assert.equal(reopened.productType, simple.productType);
+            assert.deepEqual(reopened.badges, simple.badges);
+            assert.deepEqual(reopened.details, [{ ...simple.details[0], contentHTML: "<p><strong>Example</strong></p>" }]);
+            assert.equal((await save(simplePath, { ...simple, name: "Stale draft" })).status, 409);
+            assert.equal((await request(simplePath)).status, 401);
+            assert.equal((await request(simplePath, { cookie: adminAuth.cookie })).status, 404);
+            assert.equal((await publish(simplePath, 1, { cookie: customerAuth.cookie })).status, 401);
+            const storefront = await request("/products/all?search=Draft%20Simple%20Medicine");
+            assert.equal(storefront.status, 200);
+            assert.ok(!storefront.body.products.some(item => item.name === simple.name));
+            assert.equal((await publish(simplePath, 1)).body.field, "images");
+            assert.equal((await image(simplePath, simpleCover)).status, 200);
+            const simpleWithCover = { ...simple, imageIds: [simpleCover], coverId: simpleCover };
+            assert.equal((await save(simplePath, { ...simpleWithCover, slug: "Invalid slug!" }, 1)).body.draft.revision, 2);
+            assert.equal((await publish(simplePath, 2)).body.field, "slug");
+            assert.equal((await save(simplePath, simpleWithCover, 2)).body.draft.revision, 3);
+            const simpleId = (await publish(simplePath, 3)).body.productId;
+            const simpleProduct = await Product.findById(simpleId).lean();
+            assert.equal(simpleProduct.sku, "TEST-SIMPLE");
+            assert.equal(simpleProduct.price, 100.25);
+            assert.equal(simpleProduct.stock, 0);
+            assert.equal(simpleProduct.slug, simple.slug);
+            assert.equal(simpleProduct.productType, simple.productType);
+            assert.deepEqual(simpleProduct.badges, simple.badges);
+            assert.equal(simpleProduct.details[0].contentHTML, reopened.details[0].contentHTML);
+            assert.equal((await request("/products/get/" + simpleId)).status, 200);
+
+            const variantPath = "/products/drafts/" + randomUUID();
+            const cover = randomUUID(), second = randomUUID(), third = randomUUID();
+            const axes = [{ name: "Size", values: ["200 ml", "400 ml"] }, { name: "Fragrance", values: ["Original", "Unscented"] }];
+            const rows = [
+                { optionValues: ["200 ml", "Original"], sku: "TEST-200-O", price: "220", imageIds: [third, cover] },
+                { optionValues: ["200 ml", "Unscented"], sku: "TEST-200-U", price: "225", imageIds: [second] },
+                { optionValues: ["400 ml", "Original"], sku: "TEST-400-O", price: "330", active: false },
+            ];
+            const variant = { ...common, requiresPrescription: true, mode: "variants", name: "Draft Variant Medicine", options: axes, variants: rows,
+                imageIds: [second, third, cover], coverId: cover };
+            assert.equal((await save(variantPath, { ...variant, optionInputs: [{ name: "Size", values: "200 ml" }], imageIds: [], coverId: "" })).status, 200);
+            assert.deepEqual((await request(variantPath, options)).body.draft.data.optionInputs, [{ name: "Size", values: "200 ml" }]);
+            const secondImage = (await image(variantPath, second)).body.image;
+            rejectUpload = true;
+            assert.equal((await image(variantPath, third)).status, 422);
+            assert.deepEqual((await request(variantPath, options)).body.draft.uploads.map(upload => upload.assetId), [second]);
+            const thirdImage = (await image(variantPath, third)).body.image;
+            const coverImage = (await image(variantPath, cover)).body.image;
+            assert.equal((await image(variantPath, third)).body.image.fileId, thirdImage.fileId);
+            assert.equal(providerCalls, 5);
+            const duplicate = { ...rows[1], sku: "test-simple" };
+            assert.equal((await save(variantPath, { ...variant, variants: [rows[0], duplicate, rows[2]] }, 1)).status, 200);
+            const collision = await publish(variantPath, 2);
+            assert.equal(collision.status, 409, JSON.stringify(collision.body));
+            assert.equal(collision.body.field, "variants.1.sku");
+            assert.equal((await request(variantPath, options)).body.draft.productId, undefined);
+            assert.equal(await Product.exists({ name: variant.name }), null);
+            const invalidCombo = { ...rows[1], optionValues: rows[0].optionValues };
+            assert.equal((await save(variantPath, { ...variant, variants: [rows[0], invalidCombo, rows[2]] }, 2)).status, 200);
+            assert.equal((await publish(variantPath, 3)).body.field, "variants.1.options");
+            assert.equal((await save(variantPath, variant, 3)).status, 200);
+            const replies = await Promise.all([publish(variantPath, 4), publish(variantPath, 4)]);
+            assert.deepEqual(replies.map(reply => reply.status), [200, 200], JSON.stringify(replies));
+            const id = replies[0].body.productId;
+            assert.equal(replies[1].body.productId, id);
+            const published = await Product.findById(id).lean();
+            assert.deepEqual(published.options, axes);
+            assert.equal(published.requiresPrescription, true);
+            assert.deepEqual(published.variants.map(row => row.sku), rows.map(row => row.sku));
+            assert.deepEqual(published.variants.map(row => row.stock), [0, 0, 0]);
+            assert.equal(published.variants[2].active, false);
+            assert.deepEqual(published.images.map(entry => entry.fileId), [coverImage.fileId, secondImage.fileId, thirdImage.fileId]);
+            assert.deepEqual(published.variants[0].imageIds, [thirdImage.fileId, coverImage.fileId]);
+            assert.deepEqual(published.variants[0].imageIndices, [2, 0]);
+            assert.ok(!(await request("/products/drafts", options)).body.drafts.some(draft => variantPath.endsWith(draft._id)));
+            const edited = await request("/products/update/" + id, { ...options, method: "PATCH", body: { data: JSON.stringify({
+                revision: published.revision, images: [published.images[0], published.images[2], published.images[1]],
+                variants: published.variants.map((row, index) => ({ ...row, price: index === 0 ? 250 : row.price, imageIndices: [[1, 0], [2], []][index] })),
+            }) } });
+            assert.equal(edited.status, 200, JSON.stringify(edited.body));
+            const updated = await Product.findById(id).lean();
+            assert.deepEqual(updated.options, axes);
+            assert.deepEqual(updated.variants.map(row => String(row._id)), published.variants.map(row => String(row._id)));
+            assert.deepEqual(updated.variants[0].imageIds, [thirdImage.fileId, coverImage.fileId]);
+            assert.deepEqual(updated.variants[0].optionValues, rows[0].optionValues);
+            assert.equal(updated.variants[0].price, 250);
+            const adjust = { ...options, method: "POST", body: { delta: 6, reason: "Opening stock", expectedRevision: updated.revision } };
+            assert.equal((await request(`/products/${id}/stock-adjustments`, adjust)).status, 400);
+            adjust.body.variantId = String(updated.variants[1]._id);
+            assert.equal((await request(`/products/${id}/stock-adjustments`, adjust)).status, 200);
+            assert.deepEqual((await Product.findById(id)).variants.map(row => row.stock), [0, 6, 0]);
+        } finally { files.upload = uploadOriginal; }
     });
 
     it("rejects stale catalog balances and records replay-safe stock adjustments", async () => {
@@ -1023,7 +1157,8 @@ describe("P1 and P2 account, shopping, reporting, and socket regressions", { con
         assert.equal(order.history, undefined);
         assert.ok(myOrders.body.pagination.total >= 1);
         const adminOrders = await request("/orders/get-all?view=summary&limit=1&status=pending", { cookie: adminAuth.cookie });
-        assert.equal(adminOrders.body.orders[0].recipient.street, undefined);
+        assert.equal(adminOrders.body.orders[0].recipient.street, "Test street");
+        assert.equal(adminOrders.body.orders[0].recipient.lat, undefined);
         assert.equal(adminOrders.body.orders[0].status, "pending");
         assert.notEqual((await request("/orders/get-all?view=summary", { cookie: customerAuth.cookie })).status, 200);
         const detail = await request("/orders/" + id + "?view=detail", { cookie: adminAuth.cookie });
@@ -1365,6 +1500,83 @@ describe("P1 and P2 account, shopping, reporting, and socket regressions", { con
         assert.equal(await db.getLocalOrderModel().countDocuments({ "items.product": item._id }), 0);
     });
 
+    it("requires a private, customer-specific prescription and consumes it once with the order", async () => {
+        const restricted = await product(10);
+        const normal = await product(10);
+        const variant = { name: "Pack", price: 100, stock: 10 };
+        restricted.requiresPrescription = true;
+        restricted.variants.push(variant, { ...variant, name: "Other pack", stock: 0 });
+        await restricted.save();
+        const line = { product: String(restricted._id), variantId: String(restricted.variants[0]._id), quantity: 1 };
+        const ordinary = { product: String(normal._id), quantity: 1 };
+        const items = [line, ordinary];
+        const order = (cart, cookie = customerAuth.cookie, key, extra) =>
+            request("/orders/place-order", { method: "POST", cookie, key, body: orderPayload(normal, { items: cart, ...extra }) });
+        const status = async (cart, cookie = customerAuth.cookie) =>
+            (await request("/prescriptions/checkout/status", { method: "POST", cookie, body: { items: cart } })).body.status;
+        assert.equal(await status(items), "required");
+        assert.equal((await order(items)).status, 409);
+        assert.equal((await order(items, adminAuth.cookie, undefined, { userId: customer._id })).status, 409);
+        const review = await request(`/products/admin/prescription-review?search=${encodeURIComponent(normal.name)}`, { cookie: adminAuth.cookie });
+        assert.equal(review.status, 200);
+        assert.ok(review.body.products.some(entry => entry._id === String(normal._id)));
+        const classificationMode = process.env.REQUIRE_PRESCRIPTION_CLASSIFICATION;
+        process.env.REQUIRE_PRESCRIPTION_CLASSIFICATION = "true";
+        try { assert.equal((await order([ordinary])).status, 409); }
+        finally {
+            if (classificationMode === undefined) delete process.env.REQUIRE_PRESCRIPTION_CLASSIFICATION;
+            else process.env.REQUIRE_PRESCRIPTION_CLASSIFICATION = classificationMode;
+        }
+        assert.equal((await order([ordinary])).status, 201);
+
+        const sharp = (await import("sharp")).default;
+        const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: "white" } }).png().toBuffer();
+        const upload = cookie => {
+            const form = new FormData();
+            form.set("items", JSON.stringify(items));
+            form.set("image", new Blob([png], { type: "image/png" }), "test.png");
+            return fetch(base + "/api/prescriptions/checkout", { method: "POST", headers: cookie ? { cookie } : {}, body: form });
+        };
+        assert.equal((await upload()).status, 401);
+        const uploads = await Promise.all([upload(customerAuth.cookie), upload(customerAuth.cookie)]);
+        assert.deepEqual(uploads.map(response => response.status).sort(), [201, 409]);
+        assert.equal(await status(items), "pending");
+        const rx = await db.getLocalPrescriptionModel().findOne({ "checkoutItems.product": restricted._id });
+        const endpoint = `/prescriptions/${rx._id}`;
+        assert.equal(rx.privateImage, undefined);
+        const decide = (status, action) => request(endpoint + "/status", { method: "PUT", cookie: adminAuth.cookie, body: { status, action } });
+        assert.equal((await decide("processing")).status, 200);
+        assert.equal((await decide("completed", "approve_checkout")).status, 409);
+        const document = cookie => fetch(base + "/api" + endpoint + "/checkout-image", { headers: { cookie } });
+        assert.equal((await document(customerAuth.cookie)).status, 401);
+        const image = await document(adminAuth.cookie);
+        assert.equal(image.status, 200);
+        assert.equal(image.headers.get("cache-control"), "private, no-store");
+        assert.equal(Buffer.from(await image.arrayBuffer()).toString("ascii", 8, 12), "WEBP");
+        assert.equal((await decide("completed", "approve_checkout")).status, 200);
+        assert.equal(await status(items), "approved");
+        const otherAuth = await login(other);
+        assert.equal((await order(items, otherAuth.cookie)).status, 409);
+        assert.equal((await order([{ ...line, quantity: 2 }])).status, 409);
+        assert.equal(await status([{ ...line, variantId: String(restricted.variants[1]._id) }]), "required");
+        const model = db.getLocalOrderModel();
+        const originalSave = model.prototype.save;
+        model.prototype.save = function () { throw new Error("Synthetic rollback"); };
+        try { assert.equal((await order(items)).status, 500); }
+        finally { model.prototype.save = originalSave; }
+        assert.equal(await status(items), "approved");
+
+        const keys = [randomUUID(), randomUUID()];
+        const results = await Promise.all(keys.map(key => order(items, customerAuth.cookie, key)));
+        assert.deepEqual(results.map(result => result.status).sort(), [201, 409]);
+        const success = results.find(result => result.status === 201);
+        assert.equal(success.body.order.prescriptionId, String(rx._id));
+        const replay = await order(items, customerAuth.cookie, keys[results.indexOf(success)]);
+        assert.equal(replay.status, 200);
+        assert.equal(await status(items), "required");
+        assert.equal(String((await db.getLocalPrescriptionModel().findById(rx._id)).consumedOrder), success.body.order._id);
+    });
+
     it("combines duplicate lines before checking and decrementing stock", async () => {
         const item = await product(3);
         const lines = (quantity) => Array.from({ length: 2 }, () => ({ product: String(item._id), quantity }));
@@ -1426,6 +1638,48 @@ describe("P1 and P2 account, shopping, reporting, and socket regressions", { con
         const staff = await socket(adminAuth.cookie);
         assert.deepEqual(await acknowledgement(staff, "join_admin"), { success: true });
         assert.ok(getIO().sockets.sockets.get(staff.id).rooms.has("admin_room"));
+    });
+
+    it("accepts trusted socket origins and rejects untrusted origins even with an admin session", async () => {
+        for (const transport of ["websocket", "polling"]) {
+            const transports = [transport];
+            const connect = headers => socket(adminAuth.cookie, { headers, transports });
+            await assert.rejects(connect({ Origin: "https://untrusted.example.test" }), /error/i);
+            await assert.rejects(connect({ Origin: "null" }), /error/i);
+            await assert.rejects(connect({ "Sec-Fetch-Site": "cross-site" }), /error/i);
+            const staff = await connect({ Origin: "http://127.0.0.1:5173" });
+            assert.deepEqual(await acknowledgement(staff, "join_admin"), { success: true });
+            staff.close();
+        }
+    });
+
+    it("sends only notification fields over order and prescription sockets", async () => {
+        const staff = await socket(adminAuth.cookie);
+        const client = await socket(customerAuth.cookie);
+        const receive = (connection, event) => once(connection, event, { signal: AbortSignal.timeout(3000) });
+        const order = {
+            _id: randomUUID(), userId: customer._id, status: "shipped", grandTotal: 100,
+            recipient: { name: "Test customer", phone: "00000000000", street: "Private address" },
+        };
+        const prescription = {
+            _id: randomUUID(), userId: customer._id, name: "Test patient", status: "processing",
+            notes: "Private notes", privateImage: Buffer.from("Private document"),
+        };
+        const events = Promise.all([
+            receive(staff, SOCKET_EVENTS.ORDER_NEW), receive(client, SOCKET_EVENTS.ORDER_STATUS_UPDATED),
+            receive(staff, SOCKET_EVENTS.PRESCRIPTION_NEW), receive(client, SOCKET_EVENTS.PRESCRIPTION_STATUS_UPDATED),
+        ]);
+        emitNewOrder(order);
+        emitOrderStatusUpdate(order);
+        emitNewPrescription(prescription);
+        emitPrescriptionStatusUpdate(prescription);
+        const [[newOrder], [updatedOrder], [newPrescription], [updatedPrescription]] = await events;
+        assert.deepEqual(newOrder.order, { _id: order._id, recipient: { name: order.recipient.name }, grandTotal: 100 });
+        assert.deepEqual(updatedOrder.order, { _id: order._id, status: order.status });
+        assert.deepEqual(newPrescription.prescription, { _id: prescription._id, name: prescription.name });
+        assert.deepEqual(updatedPrescription.prescription, { _id: prescription._id, status: prescription.status });
+        staff.close();
+        client.close();
     });
 
     it("retains every address and zero coordinates, allows clearing, and rejects invalid coordinates", async () => {
@@ -1514,6 +1768,12 @@ describe("P1 and P2 account, shopping, reporting, and socket regressions", { con
     });
 
     it("reports failed SMS delivery honestly and keeps verification recoverable without replacing a valid code", async () => {
+        for (const email of [undefined, "invalid", "03001234567@user.medicare.com"]) {
+            const invalid = await request("/users/register", { method: "POST", body: {
+                name: "Pending SMS", email, phone: "03001234567", password: "local-test-password",
+            } });
+            assert.equal(invalid.status, 400);
+        }
         const registration = await request("/users/register", { method: "POST", body: {
             name: "Pending SMS", email: "pending-sms@example.test", phone: "03001234567", password: "local-test-password",
         } });
@@ -1757,20 +2017,39 @@ describe("P1 and P2 account, shopping, reporting, and socket regressions", { con
         assert.equal((await request(path, { cookie: adminAuth.cookie })).status, 404);
     });
 
-    it("persists radius settings and rejects invalid radius configuration without changing saved values", async () => {
-        const advancedShipping = { calculationMethod: "flat", freeDeliveryEnabled: true, freeDeliveryRadiusKm: 3, storeLocation: { lat: 0, lng: 0 } };
+    it("persists radius settings and only applies the discount to eligible checkout cities", async () => {
+        const advancedShipping = { calculationMethod: "flat", freeDeliveryEnabled: true, freeDeliveryRadiusKm: 3, freeDeliveryCities: ["Bannu"], storeLocation: { lat: 0, lng: 0 } };
         assert.equal((await request("/settings", { method: "PUT", cookie: adminAuth.cookie, body: { advancedShipping } })).status, 200);
         const publicSettings = await request("/settings");
         assert.equal(publicSettings.body.settings.advancedShipping.freeDeliveryRadiusKm, 3);
         assert.equal(publicSettings.body.settings.advancedShipping.freeDeliveryEnabled, true);
+        assert.deepEqual(publicSettings.body.settings.advancedShipping.freeDeliveryCities, ["Bannu"]);
         for (const invalid of [0, -1, "invalid", null]) {
             assert.equal((await request("/settings", { method: "PUT", cookie: adminAuth.cookie, body: { advancedShipping: { ...advancedShipping, freeDeliveryRadiusKm: invalid } } })).status, 400);
         }
         assert.equal((await request("/settings", { method: "PUT", cookie: adminAuth.cookie, body: { advancedShipping: { ...advancedShipping, storeLocation: { lat: 91, lng: 0 } } } })).status, 400);
         assert.equal((await request("/settings", { method: "PUT", cookie: adminAuth.cookie, body: { advancedShipping: { ...advancedShipping, freeDeliveryEnabled: "true" } } })).status, 400);
+        for (const invalid of ["Bannu", [null], [""], ["B".repeat(81)]]) {
+            assert.equal((await request("/settings", { method: "PUT", cookie: adminAuth.cookie, body: { advancedShipping: { ...advancedShipping, freeDeliveryCities: invalid } } })).status, 400);
+        }
         const saved = await db.getLocalSettingsModel().findOne();
         assert.equal(saved.advancedShipping.freeDeliveryRadiusKm, 3);
         assert.equal(saved.advancedShipping.storeLocation.lat, 0);
+        const item = await product(5);
+        const payload = orderPayload(item);
+        const checkout = (city, pin = {}) => request("/orders/place-order", {
+            method: "POST", cookie: customerAuth.cookie, body: { ...payload, recipient: { ...payload.recipient, city, ...pin } },
+        });
+        for (const [city, fee] of [["Bannu District", 0], ["Karachi", 150], ["Ban", 150]]) {
+            const result = await checkout(city, { lat: 0, lng: 0 });
+            assert.equal(result.status, 201);
+            assert.equal(result.body.order.shippingFee, fee);
+        }
+        await db.getLocalSettingsModel().updateOne({}, { $unset: { "advancedShipping.freeDeliveryCities": 1 } });
+        assert.equal((await checkout("Bannu")).status, 400);
+        const legacy = await checkout("Bannu", { lat: 0, lng: 0 });
+        assert.equal(legacy.status, 201);
+        assert.equal(legacy.body.order.shippingFee, 0);
     });
 
     it("supports zero-stock admin products and validates edits without altering sales counters", async () => {
@@ -1784,7 +2063,7 @@ describe("P1 and P2 account, shopping, reporting, and socket regressions", { con
             const category = await db.getLocalCategoryModel().create({ name: `zero-stock-${++number}` });
             const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: "white" } }).png().toBuffer();
             const form = new FormData();
-            form.set("data", JSON.stringify({ name: `Zero stock ${number}`, category: String(category._id), price: 0, stock: 0, lowStock: 0, minPrice: "", maxPrice: "", vendor: "" }));
+            form.set("data", JSON.stringify({ name: `Zero stock ${number}`, category: String(category._id), price: 0, stock: 0, lowStock: 0, minPrice: "", maxPrice: "", vendor: "", requiresPrescription: false }));
             form.append("images", new Blob([png], { type: "image/png" }), "test.png");
             const created = await fetch(base + "/api/products/create", { method: "POST", headers: { cookie: adminAuth.cookie }, body: form });
             assert.equal(created.status, 201);
@@ -1897,7 +2176,7 @@ describe("P1 and P2 account, shopping, reporting, and socket regressions", { con
         assert.equal((await request("/settings", { method: "PUT", cookie: adminAuth.cookie, body: { advancedShipping: { storeLocation: { lat: 91, lng: 0 } } } })).status, 400);
     });
 
-    it("completes a customer journey through OTP, profile, search, wishlist, checkout, review, cancellation and logout", async () => {
+    it("checks review eligibility during a customer journey through checkout, cancellation and logout", async () => {
         const nativeFetch = globalThis.fetch;
         process.env.SMS_GATE_USERNAME = "test-only"; process.env.SMS_GATE_PASSWORD = "test-only";
         let otp;
@@ -1934,8 +2213,7 @@ describe("P1 and P2 account, shopping, reporting, and socket regressions", { con
             assert.equal(replay.body.order._id, placed.body.order._id);
             const orders = await request("/orders/my-orders", { cookie });
             assert.equal(orders.body.orders.length, 1); assertSafe(orders.body);
-            assert.equal((await request("/reviews", { method: "POST", cookie, body: { productId: String(item._id), rating: 5, comment: "Synthetic review" } })).status, 201);
-            assert.equal((await request("/reviews", { method: "POST", cookie, body: { productId: String(item._id), rating: 5, comment: "Duplicate" } })).status, 400);
+            assert.equal((await request("/reviews", { method: "POST", cookie, body: { productId: String(item._id), rating: 5, comment: "Synthetic review" } })).status, 403);
             assert.equal((await request(`/orders/${placed.body.order._id}/cancel`, { method: "PUT", cookie, body: { reason: "Changed mind" } })).status, 200);
             assert.equal((await db.getLocalProductModel().findById(item._id)).stock, 4);
             assert.equal((await request(`/users/wishlist/remove/${item._id}`, { method: "DELETE", cookie })).body.wishlist.length, 0);
@@ -1945,24 +2223,832 @@ describe("P1 and P2 account, shopping, reporting, and socket regressions", { con
         } finally { globalThis.fetch = nativeFetch; process.env.SMS_GATE_USERNAME = ""; process.env.SMS_GATE_PASSWORD = ""; }
     });
 
-    it("allows a customer prescription upload and isolates it from other customers", async () => {
+    it("requires a delivered item for a review and exposes only public review fields", async () => {
+        const [kept, cancelled] = await Promise.all([product(5), product(5)]);
+        const path = `/reviews/${kept._id}`;
+        const eligibility = (cookie = customerAuth.cookie) => request(`${path}/eligibility`, { cookie });
+        const submit = (item = kept, cookie = customerAuth.cookie, rating = 5) => request("/reviews", {
+            method: "POST", cookie, body: { productId: String(item._id), rating, comment: "  Synthetic review  " },
+        });
+        const order = await request("/orders/place-order", {
+            method: "POST", cookie: customerAuth.cookie,
+            body: orderPayload(kept, { items: [kept, cancelled].map(item => ({ product: String(item._id), quantity: 1 })) }),
+        });
+        assert.equal(order.status, 201);
+        const { _id: orderId, items } = order.body.order;
+        const removed = items.find(item => String(item.product) === String(cancelled._id));
+        assert.equal((await request(`${path}/eligibility`)).status, 401);
+        assert.equal((await eligibility()).body.status, "purchase_required");
+        assert.equal((await submit()).status, 403);
+        assert.equal((await request(`/orders/${orderId}/items/${removed._id}/cancel`, {
+            method: "PUT", cookie: adminAuth.cookie, body: { reason: "Item cancelled" },
+        })).status, 200);
+        for (const status of ["shipped", "delivered"]) {
+            assert.equal((await request(`/orders/update/${orderId}`, {
+                method: "PATCH", cookie: adminAuth.cookie, body: { status },
+            })).status, 200);
+        }
+        assert.equal((await submit(cancelled)).status, 403);
+        const otherSession = await login(other);
+        assert.equal((await submit(kept, otherSession.cookie)).status, 403);
+        assert.equal((await eligibility()).body.status, "eligible");
+        assert.equal((await submit(kept, customerAuth.cookie, 4.5)).status, 400);
+
+        const submissions = await Promise.all([submit(), submit()]);
+        assert.deepEqual(submissions.map(result => result.status).sort(), [201, 400]);
+        const [{ body: { reviews } }, result] = await Promise.all([request(path), eligibility()]);
+        assert.equal(result.body.status, "already_reviewed");
+        assert.equal(reviews.length, 1);
+        const created = submissions.find(result => result.status === 201).body.review;
+        for (const review of [created, reviews[0]]) {
+            assert.deepEqual(Object.keys(review).sort(), ["_id", "comment", "createdAt", "name", "rating", "verifiedPurchase"]);
+            assert.equal(review.verifiedPurchase, true);
+            assert.equal(review.comment, "Synthetic review");
+        }
+        const productStats = await db.getLocalProductModel().findById(kept._id);
+        assert.equal(productStats.numReviews, 1);
+        assert.equal(productStats.rating, 5);
+    });
+
+    it("pages order, prescription and review lists with stable totals and ownership", async () => {
+        const item = await product(10);
+        const ProductOrder = db.getLocalOrderModel();
+        const createOrder = (user, status) => ProductOrder.create({
+            ...orderPayload(item), userId: user._id, status, grandTotal: 100, items: [],
+        });
+        const ownOrdersBefore = await ProductOrder.countDocuments({ userId: customer._id, isDeleted: false });
+        await createOrder(customer, "pending");
+        await createOrder(customer, "delivered");
+        await createOrder(other, "delivered");
+
+        const ownOrders = (page, cookie = customerAuth.cookie) => request(`/orders/my-orders?page=${page}&limit=1`, { cookie });
+        const first = await ownOrders(1);
+        const second = await ownOrders(2);
+        assert.equal(first.status, 200);
+        assert.equal(first.body.pagination.total, ownOrdersBefore + 2);
+        assert.equal(second.body.pagination.total, first.body.pagination.total);
+        assert.equal(first.body.orders.length, 1);
+        assert.notEqual(first.body.orders[0]._id, second.body.orders[0]._id);
+        assert.equal((await ownOrders(0)).status, 400);
+        const delivered = await request("/orders/get-all?status=delivered&limit=1", { cookie: adminAuth.cookie });
+        assert.equal(delivered.body.orders.length, 1);
+        assert.equal(delivered.body.orders[0].status, "delivered");
+        assert.equal(delivered.body.orders[0].history, undefined);
+
+        const Prescription = db.getLocalPrescriptionModel();
+        const createPrescription = (user, status) => Prescription.create({
+            userId: user._id, name: "Paged prescription", phone: "00000000000", address: { lat: 0, lng: 0 },
+            privateImage: Buffer.from("fixture"), status,
+        });
+        const ownPrescriptionsBefore = await Prescription.countDocuments({ userId: customer._id, isArchived: { $ne: true } });
+        await createPrescription(customer, "pending");
+        await createPrescription(customer, "processing");
+        await createPrescription(other, "pending");
+        const ownPrescriptions = await request("/prescriptions/my?limit=1&page=2", { cookie: customerAuth.cookie });
+        assert.equal(ownPrescriptions.body.pagination.total, ownPrescriptionsBefore + 2);
+        assert.equal(ownPrescriptions.body.prescriptions.length, 1);
+        assert.equal(ownPrescriptions.body.prescriptions[0].privateImage, undefined);
+        const filtered = await request("/prescriptions?status=processing&limit=1", { cookie: adminAuth.cookie });
+        assert.equal(filtered.body.prescriptions[0].status, "processing");
+        assert.equal((await request("/prescriptions?status=unknown", { cookie: adminAuth.cookie })).status, 400);
+
+        await db.getLocalReviewModel().create([customer, other].map((user, index) => ({
+            product: item._id, user: user._id, name: "Test reviewer", rating: index ? 4.5 : 1, comment: "Paged review",
+        })));
+        const path = `/reviews/${item._id}`;
+        const reviews = await request(`${path}?page=2&limit=1`);
+        assert.deepEqual(reviews.body.pagination, { page: 2, limit: 1, total: 2, totalPages: 2 });
+        assert.equal(reviews.body.reviews.length, 1);
+        const fiveStars = await request(`${path}?rating=5&page=4&limit=1`);
+        assert.equal(fiveStars.body.pagination.page, 1);
+        assert.equal(fiveStars.body.reviews[0].rating, 4.5);
+        assert.deepEqual(fiveStars.body.summary, reviews.body.summary);
+        assert.deepEqual(reviews.body.summary, {
+            reviewCount: 2, ratedCount: 2, averageRating: 2.75,
+            ratingCounts: { 1: 1, 2: 0, 3: 0, 4: 0, 5: 1 },
+        });
+        assert.equal((await request(`${path}?limit=101`)).status, 400);
+    });
+
+    it("restricts staff to their assigned duties and revokes old sessions after a role change", async () => {
+        const accounts = {};
+        for (const role of ["pharmacist", "support", "inventory", "finance"]) {
+            const email = `staff-${role}@example.test`;
+            const created = await request("/users/add", { method: "POST", cookie: adminAuth.cookie,
+                body: { name: `Test ${role}`, email, password: "local-test-password", role } });
+            assert.equal(created.status, 201);
+            const session = await login({ email });
+            accounts[role] = { id: created.body.user.id, email, cookie: session.cookie };
+        }
+        const pharmacist = accounts.pharmacist.cookie, support = accounts.support.cookie;
+        const inventory = accounts.inventory.cookie, finance = accounts.finance.cookie;
+        const auth = cookie => ({ cookie });
+        const rx = await db.getLocalPrescriptionModel().create({
+            name: "Test patient", phone: "00000000000", address: { lat: 0, lng: 0 }, privateImage: Buffer.from("private fixture"),
+        });
+        assert.equal((await request("/prescriptions", auth(pharmacist))).status, 200);
+        assert.equal((await fetch(`${base}/api/prescriptions/${rx._id}/document`, { headers: { cookie: pharmacist } })).status, 200);
+        assert.equal((await request(`/prescriptions/${rx._id}/status`, {
+            method: "PUT", cookie: pharmacist, body: { status: "processing" },
+        })).status, 200);
+        assert.equal((await request(`/prescriptions/${rx._id}`, { method: "DELETE", cookie: pharmacist })).status, 401);
+        for (const cookie of [support, inventory, finance]) {
+            assert.equal((await request("/prescriptions", auth(cookie))).status, 401);
+        }
+
+        const enquiryKey = randomUUID();
+        assert.equal((await request("/contact-enquiries", { method: "POST", key: enquiryKey,
+            body: { name: "Test sender", email: "staff-contact@example.test", subject: "Order question", message: "Can I track my order?" } })).status, 201);
+        assert.equal((await request("/contact-enquiries", auth(support))).status, 200);
+        assert.equal((await request(`/contact-enquiries/${enquiryKey}`, {
+            method: "PATCH", cookie: support, body: { status: "resolved", expectedStatus: "new" },
+        })).status, 200);
+        assert.equal((await request("/contact-enquiries", auth(pharmacist))).status, 401);
+        assert.equal((await request("/settings/admin", auth(support))).status, 401);
+
+        const item = await product(8);
+        assert.equal((await request(`/products/admin/${item._id}/edit`, auth(inventory))).status, 200);
+        assert.equal((await request(`/products/${item._id}/stock-adjustments`, {
+            method: "POST", cookie: inventory, body: { delta: 1, expectedRevision: 0, reason: "Stock received" },
+        })).status, 200);
+        assert.equal((await request(`/business/products/${item._id}/movements`, auth(inventory))).status, 200);
+        assert.equal((await request(`/products/update/${item._id}`, { method: "PATCH", cookie: inventory, body: {} })).status, 401);
+        assert.equal((await request("/business/notifications", auth(inventory))).status, 401);
+        assert.equal((await request("/orders/get-all", auth(inventory))).status, 401);
+
+        const order = await request("/orders/place-order", { method: "POST", cookie: customerAuth.cookie, body: orderPayload(item) });
+        assert.equal(order.status, 201);
+        const id = order.body.order._id;
+        const list = await request("/orders/get-all", auth(finance));
+        assert.equal(list.status, 200);
+        assert.ok(list.body.orders.every(order => !order.recipient && !order.userId && !order.items));
+        const payment = await request(`/orders/payment/${id}`, { method: "PATCH", cookie: finance, body: { ispaid: true, reference: "finance-receipt" } });
+        assert.equal(payment.status, 200);
+        assert.equal(payment.body.order.payment.reference, "finance-receipt");
+        for (const response of [payment, await request(`/orders/${id}`, auth(finance))]) {
+            assert.equal(response.body.order.recipient, undefined);
+            assert.equal(response.body.order.userId, undefined);
+            assert.equal(response.body.order.items, undefined);
+        }
+        assert.equal((await request(`/orders/update/${id}`, { method: "PATCH", cookie: finance, body: { status: "shipped" } })).status, 401);
+        assert.equal((await request(`/orders/${id}/cancel`, { method: "PUT", cookie: adminAuth.cookie, body: {} })).status, 200);
+        const refund = await request(`/orders/${id}/refunds`, { method: "POST", cookie: finance, body: { amount: 10, reference: "finance-refund" } });
+        assert.equal(refund.status, 200);
+        assert.equal(refund.body.order.refunds[0].reference, "finance-refund");
+
+        const pharmacySocket = await socket(pharmacist);
+        const financeSocket = await socket(finance);
+        const rooms = client => getIO().sockets.sockets.get(client.id).rooms;
+        assert.ok(rooms(pharmacySocket).has(SOCKET_ROOMS.PHARMACY));
+        assert.ok(!rooms(pharmacySocket).has(SOCKET_ROOMS.ADMIN));
+        assert.ok(rooms(financeSocket).has(SOCKET_ROOMS.FINANCE));
+        assert.ok(!rooms(financeSocket).has(SOCKET_ROOMS.PHARMACY));
+        const rolePath = `/users/${accounts.finance.id}/role`;
+        const change = (cookie, role, expectedRole) => request(rolePath, { method: "PATCH", cookie, body: { role, expectedRole } });
+        assert.equal((await change(finance, "support", "finance")).status, 401);
+        assert.equal((await change(adminAuth.cookie, "admin", "finance")).status, 400);
+        assert.equal((await change(adminAuth.cookie, "support", "inventory")).status, 409);
+        const disconnected = once(financeSocket, "disconnect", { signal: AbortSignal.timeout(3000) });
+        assert.equal((await change(adminAuth.cookie, "support", "finance")).status, 200);
+        await disconnected;
+        assert.equal((await request(`/orders/${id}`, auth(finance))).status, 401);
+        const fresh = await login(accounts.finance);
+        assert.equal((await request("/contact-enquiries", auth(fresh.cookie))).status, 200);
+        assert.equal((await request("/orders/get-all", auth(fresh.cookie))).status, 401);
+        const history = await request(`/business/user/${accounts.finance.id}/history`, auth(adminAuth.cookie));
+        assert.deepEqual(history.body.events[0].details, { from: "finance", to: "support" });
+        pharmacySocket.close();
+    });
+
+    it("processes delivered returns and exchanges without double stock or refund effects", async () => {
+        const item = await product(8);
+        const financeUser = await db.getLocalUserModel().create({ name: "Return finance tester", email: "return-finance@example.test",
+            role: "finance", password: "local-test-password", isPhoneVerified: true });
+        const financeSession = await login(financeUser);
+        await db.getLocalProductModel().updateOne({ _id: item._id }, { $set: { requiresPrescription: false } });
+        const checkout = await request("/orders/place-order", {
+            method: "POST", cookie: customerAuth.cookie, body: orderPayload(item, { items: [{ product: String(item._id), quantity: 3 }] }),
+        });
+        assert.equal(checkout.status, 201);
+        const { _id: id, items } = checkout.body.order;
+        const path = `/orders/${id}/returns`;
+        const itemId = items[0]._id;
+        const submit = (kind, quantity, key = randomUUID(), cookie = customerAuth.cookie) => request(path, {
+            method: "POST", cookie, key, body: { itemId, kind, quantity, reason: "Test return reason" },
+        });
+        const act = (key, action, expectedStatus, fields = {}, cookie = adminAuth.cookie) => request(`${path}/${key}`, {
+            method: "PATCH", cookie, body: { action, expectedStatus, ...fields },
+        });
+        const returnView = async key => (await request(path, { cookie: customerAuth.cookie })).body.requests.find(entry => entry._id === key);
+        const summary = async (list, cookie) => (await request(list, { cookie })).body.orders.find(entry => entry._id === id);
+        const record = (amount, reference, returnRequestId = undefined, cookie = adminAuth.cookie) => request(`/orders/${id}/refunds`, {
+            method: "POST", cookie, body: { amount, reference, returnRequestId },
+        });
+        assert.equal((await submit("return", 1)).status, 409);
+        const otherSession = await login(other);
+        assert.equal((await request(path, { cookie: otherSession.cookie })).status, 404);
+        for (const status of ["shipped", "delivered"]) {
+            assert.equal((await request(`/orders/update/${id}`, { method: "PATCH", cookie: adminAuth.cookie, body: { status } })).status, 200);
+        }
+        assert.deepEqual((await request(path, { cookie: adminAuth.cookie })).body.eligibleItems, []);
+        assert.equal((await submit("return", 1, randomUUID(), adminAuth.cookie)).status, 404);
+        const key = randomUUID();
+        const ownerSocket = await socket(customerAuth.cookie);
+        const staffSocket = await socket(adminAuth.cookie);
+        const unrelatedSocket = await socket(otherSession.cookie);
+        const ownerEvent = once(ownerSocket, "order:return_updated", { signal: AbortSignal.timeout(5000) });
+        const staffEvent = once(staffSocket, "order:return_updated", { signal: AbortSignal.timeout(5000) });
+        let leaked = false;
+        unrelatedSocket.on("order:return_updated", () => { leaked = true; });
+        const [first, duplicate] = await Promise.all([submit("return", 1, key), submit("return", 1, key)]);
+        assert.equal(first.status, 201);
+        assert.equal(duplicate.body.request._id, key);
+        for (const event of [ownerEvent, staffEvent]) assert.deepEqual((await event)[0], { orderId: id });
+        assert.deepEqual((await summary("/orders/get-all", adminAuth.cookie)).returnSummary, { stage: "requested", kind: "return", openCount: 1 });
+        const customerRow = await summary("/orders/my-orders", customerAuth.cookie);
+        assert.deepEqual(customerRow.returnSummary, { stage: "requested", kind: "return", openCount: 1 });
+        assert.equal(customerRow.returnRequests, undefined);
+        assert.equal(customerRow.refunds, undefined);
+        assert.equal((await submit("exchange", 1, key)).status, 409);
+        assert.equal((await submit("return", 3)).status, 409);
+        const exchange = await submit("exchange", 1);
+        assert.equal(exchange.status, 201);
+        const exchangeId = exchange.body.request._id;
+        assert.equal((await summary("/orders/get-all", adminAuth.cookie)).returnSummary.openCount, 2);
+        assert.equal(leaked, false);
+        assert.equal((await request(path, { cookie: customerAuth.cookie })).body.eligibleItems[0].quantity, 1);
+        const queue = await request("/orders/returns?status=requested", { cookie: adminAuth.cookie });
+        assert.ok(queue.body.requests.some(entry => entry._id === key));
+        assert.equal((await request(`/orders/delete/${id}`, { method: "DELETE", cookie: adminAuth.cookie })).status, 409);
+        assert.equal((await act(key, "approve", "requested", {}, customerAuth.cookie)).status, 401);
+        assert.equal((await act(key, "approve", "requested")).status, 200);
+        assert.equal((await returnView(key)).progress.stage, "approved");
+        const receipts = await Promise.all([act(key, "receive", "approved", { disposition: "restock" }), act(key, "receive", "approved", { disposition: "restock" })]);
+        assert.deepEqual(receipts.map(result => result.status).sort(), [200, 409]);
+        assert.equal((await returnView(key)).progress.stage, "received");
+        assert.equal((await db.getLocalProductModel().findById(item._id)).stock, 6);
+        assert.equal((await act(key, "complete", "received")).status, 409);
+        assert.equal((await request(`/orders/payment/${id}`, { method: "PATCH", cookie: adminAuth.cookie, body: { ispaid: true } })).status, 200);
+        const completed = await act(key, "complete", "received");
+        assert.equal(completed.status, 200);
+        assert.equal(completed.body.request.refundAmount, item.price);
+        assert.equal((await returnView(key)).progress.stage, "refund_pending");
+        assert.equal((await act(key, "complete", "received")).status, 409);
+        assert.equal((await act(exchangeId, "approve", "requested")).status, 200);
+        assert.equal((await act(exchangeId, "receive", "approved", { disposition: "quarantine" })).status, 200);
+        assert.equal((await db.getLocalProductModel().findById(item._id)).stock, 6);
+        const dispatched = await act(exchangeId, "complete", "received", { reference: "replacement-123" });
+        assert.equal(dispatched.status, 200);
+        assert.equal(dispatched.body.request.replacementReference, "replacement-123");
+        assert.equal((await returnView(exchangeId)).progress.stage, "replacement_dispatched");
+        assert.equal((await db.getLocalProductModel().findById(item._id)).stock, 5);
+        const stored = await db.getLocalOrderModel().findById(id);
+        assert.equal(stored.refundDue, item.price);
+        assert.equal(stored.grandTotal, checkout.body.order.grandTotal);
+        assert.equal((await record(item.price, "unlinked-return")).status, 409);
+        assert.equal((await record(50, "partial-return", key, financeSession.cookie)).status, 200);
+        assert.equal((await returnView(key)).progress.stage, "partially_refunded");
+        assert.equal((await record(50, "partial-return", key)).status, 200);
+        assert.equal((await record(50, "partial-return", exchangeId)).status, 409);
+        assert.equal((await record(51, "excess-refund", key)).status, 409);
+        assert.equal((await record(50, "final-return", key)).status, 200);
+        const paidProgress = (await returnView(key)).progress;
+        assert.equal(paidProgress.refundedAmount, item.price);
+        assert.deepEqual(paidProgress.steps.map(step => step.stage), ["requested", "approved", "received", "refund_pending", "partially_refunded", "payment_returned"]);
+        assert.ok(paidProgress.steps.every(step => step.at));
+        assert.equal((await summary("/orders/my-orders", customerAuth.cookie)).returnSummary.stage, "payment_returned");
+
+        // Exercise the reconciliation against the same audit trail a legacy payout would have.
+        await db.getLocalOrderModel().updateOne({ _id: id }, { $unset: { "refunds.$[].returnRequestId": "" } });
+        assert.equal((await returnView(key)).progress.stage, "refund_pending");
+        const financeView = await request(`/orders/${id}`, { cookie: financeSession.cookie });
+        assert.equal(financeView.body.order.refundTracking.reviewRequired, true);
+        assert.equal(financeView.body.order.returnRequests, undefined);
+        const { reconcileLegacyReturnRefunds } = await import("../services/legacyReturnRefunds.js");
+        assert.deepEqual((await reconcileLegacyReturnRefunds({ orderId: id })).matched, [{ orderId: id, count: 2 }]);
+        assert.equal((await returnView(key)).progress.stage, "refund_pending");
+        await reconcileLegacyReturnRefunds({ apply: true, orderId: id });
+        assert.equal((await returnView(key)).progress.stage, "payment_returned");
+        assert.deepEqual((await reconcileLegacyReturnRefunds({ apply: true, orderId: id })).matched, []);
+
+        await db.getLocalProductModel().updateOne({ _id: item._id }, { $set: { requiresPrescription: true } });
+        assert.equal((await submit("return", 1)).status, 409);
+        await db.getLocalProductModel().updateOne({ _id: item._id }, { $set: { requiresPrescription: false } });
+        await db.getLocalOrderModel().updateOne({ _id: id }, { $set: { deliveredAt: new Date(Date.now() - 8 * 86400000) } });
+        assert.equal((await submit("return", 1)).status, 409);
+
+        await db.getLocalOrderModel().updateOne({ _id: id }, { $set: { deliveredAt: stored.deliveredAt } });
+        const rejected = await submit("return", 1);
+        assert.equal(rejected.status, 201);
+        assert.equal((await act(rejected.body.request._id, "reject", "requested", { reason: "Inspection required" })).status, 200);
+        const rejectedView = await returnView(rejected.body.request._id);
+        assert.equal(rejectedView.progress.stage, "rejected");
+        assert.equal(rejectedView.decisionNote, "Inspection required");
+        const unavailable = await submit("exchange", 1);
+        assert.equal(unavailable.status, 201);
+        const unavailableId = unavailable.body.request._id;
+        assert.equal((await act(unavailableId, "approve", "requested")).status, 200);
+        assert.equal((await act(unavailableId, "receive", "approved", { disposition: "quarantine" })).status, 200);
+        await db.getLocalProductModel().updateOne({ _id: item._id }, { $set: { stock: 0 } });
+        assert.equal((await act(unavailableId, "complete", "received", { reference: "unavailable" })).status, 409);
+        const fallback = await act(unavailableId, "refund", "received");
+        assert.equal(fallback.status, 200);
+        assert.equal(fallback.body.request.refundAmount, item.price);
+        assert.equal((await db.getLocalOrderModel().findById(id)).refundDue, item.price * 2);
+        assert.equal((await returnView(unavailableId)).progress.stage, "refund_pending");
+        for (const connection of [ownerSocket, staffSocket, unrelatedSocket]) connection.close();
+    });
+
+    it("keeps cancellation payouts separate from return progress on the same order", async () => {
+        const cancelledItem = await product();
+        const returnedItem = await product();
+        await db.getLocalProductModel().updateMany({ _id: { $in: [cancelledItem._id, returnedItem._id] } }, { $set: { requiresPrescription: false } });
+        const checkout = await request("/orders/place-order", { method: "POST", cookie: customerAuth.cookie,
+            body: orderPayload(returnedItem, { items: [cancelledItem, returnedItem].map(item => ({ product: String(item._id), quantity: 1 })) }) });
+        assert.equal(checkout.status, 201);
+        const { _id: id, items } = checkout.body.order;
+        const adminCall = (route, method, body) => request(`/orders/${route}`, { method, cookie: adminAuth.cookie, body });
+        assert.equal((await adminCall(`payment/${id}`, "PATCH", { ispaid: true })).status, 200);
+        assert.equal((await adminCall(`${id}/items/${items[0]._id}/cancel`, "PUT", { reason: "Item cancelled" })).status, 200);
+        for (const status of ["shipped", "delivered"]) assert.equal((await adminCall(`update/${id}`, "PATCH", { status })).status, 200);
+        const created = await request(`/orders/${id}/returns`, { method: "POST", cookie: customerAuth.cookie,
+            body: { itemId: items[1]._id, kind: "return", quantity: 1, reason: "Test return" } });
+        assert.equal(created.status, 201);
+        const key = created.body.request._id;
+        for (const [action, expectedStatus] of [["approve", "requested"], ["receive", "approved"], ["complete", "received"]]) {
+            assert.equal((await adminCall(`${id}/returns/${key}`, "PATCH", { action, expectedStatus, disposition: "quarantine" })).status, 200);
+        }
+        const cancellation = await adminCall(`${id}/refunds`, "POST", { amount: items[0].totalAmount, reference: "cancellation-payout" });
+        assert.equal(cancellation.status, 200);
+        const view = await request(`/orders/${id}/returns`, { cookie: customerAuth.cookie });
+        assert.equal(view.body.requests[0].progress.stage, "refund_pending");
+        assert.equal(view.body.requests[0].progress.refundedAmount, 0);
+        const { reconcileLegacyReturnRefunds } = await import("../services/legacyReturnRefunds.js");
+        assert.deepEqual(await reconcileLegacyReturnRefunds({ orderId: id }), { matched: [], review: [] });
+    });
+
+    it("lets admins request a return for their own storefront order without restocking unclassified items", async () => {
+        const item = await product();
+        const checkout = await request("/orders/place-order", {
+            method: "POST", cookie: adminAuth.cookie, body: orderPayload(item),
+        });
+        assert.equal(checkout.status, 201);
+        const { _id: id, items } = checkout.body.order;
+        assert.equal(items[0].requiresPrescription, undefined);
+        for (const status of ["shipped", "delivered"]) {
+            assert.equal((await request(`/orders/update/${id}`, { method: "PATCH", cookie: adminAuth.cookie, body: { status } })).status, 200);
+        }
+        const path = `/orders/${id}/returns`;
+        const view = await request(path, { cookie: adminAuth.cookie });
+        assert.equal(view.body.eligibleItems[0].id, items[0]._id);
+        const key = randomUUID();
+        const created = await request(path, { method: "POST", cookie: adminAuth.cookie, key,
+            body: { itemId: items[0]._id, kind: "return", quantity: 1, reason: "Legacy catalog return" } });
+        assert.equal(created.status, 201);
+        const act = body => request(`${path}/${key}`, { method: "PATCH", cookie: adminAuth.cookie, body });
+        assert.equal((await act({ action: "approve", expectedStatus: "requested" })).status, 200);
+        assert.equal((await act({ action: "receive", expectedStatus: "approved", disposition: "restock" })).status, 409);
+        assert.equal((await act({ action: "receive", expectedStatus: "approved", disposition: "quarantine" })).status, 200);
+        assert.equal((await db.getLocalProductModel().findById(item._id)).stock, 9);
+    });
+
+    it("stores general prescriptions privately and serves new and legacy documents only to admins", async () => {
         const { getImageKit } = await import("../config/imagekit.js");
-        const files = getImageKit().files, original = files.upload;
+        const files = getImageKit().files, originalUpload = files.upload, originalFetch = globalThis.fetch;
         const sharp = (await import("sharp")).default;
-        files.upload = async () => ({ fileId: "customer-prescription", url: "https://example.test/prescription.webp", filePath: "/prescription.webp" });
+        let providerUploads = 0;
+        files.upload = async () => { providerUploads++; throw new Error("Prescription must stay private"); };
         try {
             const buffer = await sharp({ create: { width: 2, height: 2, channels: 3, background: "white" } }).png().toBuffer();
             const form = new FormData();
-            form.set("name", "Prescription customer"); form.set("phone", "00000000000"); form.set("address_text", "Exact address"); form.set("address_lat", "0"); form.set("address_lng", "0");
+            form.set("name", "Prescription customer"); form.set("address_text", "Exact address"); form.set("address_lat", "0"); form.set("address_lng", "0");
             form.append("image", new Blob([buffer], { type: "image/png" }), "prescription.png");
-            const response = await fetch(base + "/api/prescriptions", { method: "POST", headers: { cookie: customerAuth.cookie }, body: form });
+            const submit = cookie => fetch(base + "/api/prescriptions", { method: "POST", headers: cookie ? { cookie } : {}, body: form });
+            assert.equal((await submit()).status, 400);
+            form.set("phone", "00000000000");
+            const guest = await submit();
+            assert.equal(guest.status, 201);
+            assert.equal((await guest.json()).prescription.privateImage, undefined);
+            const response = await submit(customerAuth.cookie);
             assert.equal(response.status, 201);
             const created = (await response.json()).prescription;
             assert.equal(created.address.lat, 0); assert.equal(created.userId, String(customer._id));
-            assert.ok((await request("/prescriptions/my", { cookie: customerAuth.cookie })).body.prescriptions.some(entry => entry._id === created._id));
+            assert.equal(created.image, undefined);
+            assert.equal(created.privateImage, undefined);
+            assert.equal(providerUploads, 0);
+            const own = (await request("/prescriptions/my", { cookie: customerAuth.cookie })).body.prescriptions.find(entry => entry._id === created._id);
+            assert.ok(own);
+            assert.equal(own.privateImage, undefined);
             const otherSession = await login(other);
             assert.ok(!(await request("/prescriptions/my", { cookie: otherSession.cookie })).body.prescriptions.some(entry => entry._id === created._id));
-        } finally { files.upload = original; }
+
+            const document = (id, cookie) => fetch(base + "/api/prescriptions/" + id + "/document", { headers: cookie ? { cookie } : {} });
+            assert.equal((await document(created._id)).status, 401);
+            assert.equal((await document(created._id, customerAuth.cookie)).status, 401);
+            const viewed = await document(created._id, adminAuth.cookie);
+            assert.equal(viewed.status, 200);
+            assert.equal(viewed.headers.get("cache-control"), "private, no-store");
+            assert.equal((await sharp(Buffer.from(await viewed.arrayBuffer())).metadata()).format, "webp");
+            const Model = db.getLocalPrescriptionModel();
+            assert.equal((await Model.findById(created._id)).isViewed, true);
+            assert.equal((await request("/prescriptions/" + created._id, { method: "DELETE", cookie: adminAuth.cookie })).status, 200);
+            assert.equal((await document(created._id, adminAuth.cookie)).status, 404);
+
+            const legacy = await Model.create({
+                userId: customer._id, name: "Legacy prescription", phone: "00000000000",
+                address: { lat: 0, lng: 0 }, image: "/products/legacy.png", imagekitFileId: "legacy-file",
+            });
+            let providerReads = 0;
+            globalThis.fetch = async (url, options) => {
+                if (String(url).startsWith(base)) return originalFetch(url, options);
+                const signed = new URL(url);
+                assert.equal(signed.origin, new URL(process.env.IMAGEKIT_URL_ENDPOINT).origin);
+                assert.match(signed.pathname, /\/products\/legacy\.png$/);
+                assert.ok(signed.searchParams.has("ik-s"));
+                assert.equal(options.redirect, "error");
+                providerReads++;
+                return new Response(buffer, { headers: { "Content-Type": "image/png" } });
+            };
+            const legacyList = (await request("/prescriptions/my", { cookie: customerAuth.cookie })).body.prescriptions.find(entry => entry._id === String(legacy._id));
+            assert.equal(legacyList.image, undefined);
+            assert.equal(legacyList.imagekitFileId, undefined);
+            assert.equal((await document(legacy._id, customerAuth.cookie)).status, 401);
+            const legacyView = await document(legacy._id, adminAuth.cookie);
+            assert.equal(legacyView.status, 200);
+            assert.equal((await sharp(Buffer.from(await legacyView.arrayBuffer())).metadata()).format, "webp");
+            assert.equal(providerReads, 1);
+        } finally { files.upload = originalUpload; globalThis.fetch = originalFetch; }
+    });
+
+    it("protects email settings, keeps credentials private, and sends one test from the authorized mailbox", async (t) => {
+        const previousKey = process.env.EMAIL_ENCRYPTION_KEY;
+        process.env.EMAIL_ENCRYPTION_KEY = "testmail".repeat(4);
+        t.after(() => {
+            if (previousKey === undefined) delete process.env.EMAIL_ENCRYPTION_KEY;
+            else process.env.EMAIL_ENCRYPTION_KEY = previousKey;
+        });
+        const { default: sdk } = await import("hostinger-mail-api-sdk");
+        const url = "/settings/email";
+        const get = () => request(url, { cookie: adminAuth.cookie });
+        const save = body => request(url, { method: "PUT", cookie: adminAuth.cookie, body });
+        const test = body => request(url + "/test", { method: "POST", cookie: adminAuth.cookie, body });
+        assert.equal((await request(url)).status, 401);
+        assert.equal((await request(url, { cookie: customerAuth.cookie })).status, 401);
+        assert.equal((await request(url + "/test", { method: "POST", cookie: customerAuth.cookie, body: {} })).status, 401);
+        const initial = (await get()).body;
+        assert.deepEqual(initial.senders.map(sender => sender.from), [
+            "no-reply@zadapharmacy.com", "orders@zadapharmacy.com", "contact@zadapharmacy.com",
+        ]);
+        const credential = "synthetic-email-api-token";
+        const connection = { id: "hostinger", type: "hostinger", name: "Hostinger", secret: credential };
+        const sender = { ...initial.senders[0], connectionId: connection.id, mailboxId: "mailbox-123" };
+        const data = { ...initial, connections: [connection], senders: [sender, ...initial.senders.slice(1)] };
+        const unsafeSmtp = { ...connection, type: "smtp", host: "127.0.0.1", port: 465, tls: "tls", username: "test" };
+        assert.equal((await save({ ...data, connections: [unsafeSmtp] })).status, 400);
+        assert.equal((await save({ ...data, senders: [{ ...sender, replyTo: "contact@zadapharmacy.com" }, ...initial.senders.slice(1)] })).status, 400);
+        const results = await Promise.all([save(data), save(data)]);
+        assert.deepEqual(results.map(response => response.status).sort(), [200, 409]);
+        const saved = (await get()).body;
+        assert.equal(saved.connections[0].credentialConfigured, true);
+        assert.ok(!JSON.stringify(saved).includes(credential));
+        assert.equal(saved.connections[0].credential, undefined);
+        const { emailModels } = await import("../services/email/emailSettings.js");
+        const stored = await emailModels().Settings.findById("email").select("+configuration");
+        assert.notEqual(stored.configuration.connections[0].credential, credential);
+        assert.equal(decrypt(stored.configuration.connections[0].credential, "EMAIL_ENCRYPTION_KEY"), credential);
+        assert.equal(decrypt(stored.configuration.connections[0].credential), null);
+        const retained = await save({ ...saved, connections: saved.connections.map(entry => ({ ...entry, secret: "" })) });
+        assert.equal(retained.status, 200);
+
+        const recipient = "controlled-inbox@example.test";
+        t.mock.method(sdk.AccountApi.prototype, "getCurrentAccount", async function () {
+            assert.equal(this.configuration.accessToken, credential);
+            return { data: { data: { mailboxes: [{ resourceId: sender.mailboxId, address: sender.from }] } } };
+        });
+        const mailboxesUrl = url + "/connections/" + connection.id + "/mailboxes";
+        assert.equal((await request(mailboxesUrl, { cookie: customerAuth.cookie })).status, 401);
+        assert.deepEqual((await request(mailboxesUrl, { cookie: adminAuth.cookie })).body.mailboxes,
+            [{ id: sender.mailboxId, address: sender.from }]);
+        const send = t.mock.method(sdk.SendApi.prototype, "sendEmail", async (mailbox, message) => {
+            assert.equal(mailbox, sender.mailboxId);
+            assert.deepEqual(message.to, [recipient]);
+            assert.equal(message.displayName, sender.name);
+        });
+        const input = { senderId: sender.id, to: recipient, revision: retained.body.revision };
+        assert.equal((await test({ ...input, revision: saved.revision })).status, 409);
+        assert.equal((await test({ ...input, to: recipient + ",other@example.test" })).status, 400);
+        const attempts = await Promise.all([test(input), test(input)]);
+        assert.deepEqual(attempts.map(response => response.status).sort(), [200, 429]);
+        assert.equal(attempts.find(response => response.status === 200).body.result.status, "accepted");
+        assert.equal(send.mock.callCount(), 1);
+        const history = (await get()).body.attempts;
+        assert.equal(history[0].status, "accepted");
+        assert.ok(!JSON.stringify(history).includes(recipient));
+
+        const { sendConfiguredEmail } = await import("../services/email/emailDelivery.js");
+        const mismatch = await sendConfiguredEmail({
+            ...stored.configuration, senders: [{ ...sender, from: "other@zadapharmacy.com" }],
+        }, sender.id, { to: recipient });
+        assert.equal(mismatch.errorCode, "mailbox_mismatch");
+        assert.equal(send.mock.callCount(), 1);
+
+        const { default: nodemailer } = await import("nodemailer");
+        let closed = false;
+        t.mock.method(nodemailer, "createTransport", options => {
+            assert.equal(options.requireTLS, true);
+            assert.equal(options.tls.rejectUnauthorized, true);
+            return {
+                close() { closed = true; },
+                async sendMail(message) {
+                    assert.equal(message.from.address, sender.from);
+                    assert.equal(message.replyTo, "contact@zadapharmacy.com");
+                    return { accepted: [recipient] };
+                },
+            };
+        });
+        const smtp = await sendConfiguredEmail({
+            connections: [{ ...stored.configuration.connections[0], type: "smtp", host: "smtp.hostinger.com", port: 587, tls: "starttls", username: sender.from }],
+            senders: [{ ...sender, replyTo: "contact@zadapharmacy.com" }],
+        }, sender.id, { to: recipient, subject: "Test", text: "Test" });
+        assert.equal(smtp.status, "accepted");
+        assert.equal(closed, true);
+    });
+
+    it("recovers an OTP-bound customer without exposing accounts, reusing proofs, or keeping old sessions", async () => {
+        const User = db.getLocalUserModel();
+        const previous = process.env.PASSWORD_RECOVERY_SMS;
+        process.env.PASSWORD_RECOVERY_SMS = "on";
+        await request("/settings", { method: "PUT", cookie: adminAuth.cookie, body: {
+            smsProvider: "twilio", smsTwilioAccountSid: "AC" + "b".repeat(32),
+            smsTwilioAuthToken: "synthetic-recovery-token", smsTwilioFrom: "+12025550123",
+        } });
+        const credentials = { name: "Recovery test", email: "recovery@example.test", phone: "03151234567", password: "local-test-password" };
+        const nativeFetch = globalThis.fetch;
+        const deliveries = [];
+        let rejectDelivery = false;
+        globalThis.fetch = async (url, options) => {
+            if (String(url).startsWith(base)) return nativeFetch(url, options);
+            assert.ok(String(url).startsWith("https://api.twilio.com/"));
+            const params = new URLSearchParams(options.body);
+            assert.equal(params.get("To"), "+923151234567");
+            deliveries.push(params.get("Body").match(/\b\d{6}\b/)[0]);
+            return Response.json({ sid: "SM-recovery", status: "queued" }, { status: rejectDelivery ? 400 : 201 });
+        };
+        const recover = (action, body) => request("/users/password-recovery/" + action, { method: "POST", body });
+        try {
+            const registered = await request("/users/register", { method: "POST", body: credentials });
+            assert.equal(registered.status, 201);
+            const verified = await request("/users/verify-phone", { method: "POST", body: {
+                userId: registered.body.userId, otp: deliveries[0],
+            } });
+            assert.equal(verified.status, 200);
+            assert.equal(verified.body.user.verifiedRecoveryPhone, undefined);
+            const client = await socket(verified.cookie);
+            const disconnected = once(client, "disconnect");
+
+            await User.create({ name: "Legacy test", email: "legacy-recovery@example.test", phone: "03161234567",
+                password: credentials.password, isPhoneVerified: true });
+            const [real, legacy, missing] = await Promise.all([
+                recover("request", { phone: "+92 315 1234567" }),
+                recover("request", { phone: "03161234567" }),
+                recover("request", { phone: "03171234567" }),
+            ]);
+            for (const response of [real, legacy, missing]) {
+                assert.equal(response.status, 202);
+                assert.deepEqual({ ...response.body, challengeId: null }, { ...real.body, challengeId: null });
+                assert.equal(response.cookie, "");
+            }
+            assert.equal(deliveries.length, 2);
+            const otp = deliveries[1];
+            const challengeId = real.body.challengeId;
+            const wrongOtp = otp === "111111" ? "222222" : "111111";
+            assert.equal((await recover("verify", { challengeId, otp: wrongOtp })).status, 400);
+            assert.equal((await recover("verify", { challengeId: legacy.body.challengeId, otp })).status, 400);
+            const grants = await Promise.all([1, 2].map(() => recover("verify", { challengeId, otp })));
+            assert.deepEqual(grants.map(result => result.status).sort(), [200, 400]);
+            const { resetToken } = grants.find(result => result.status === 200).body;
+            const password = "recovery-new-password";
+            const resets = await Promise.all([1, 2].map(() => recover("reset", { challengeId, resetToken, password })));
+            assert.deepEqual(resets.map(result => result.status).sort(), [200, 400]);
+            assert.equal(resets.find(result => result.status === 200).cookie, "");
+            await disconnected;
+            assert.equal((await request("/orders/my-orders", { cookie: verified.cookie })).status, 401);
+            assert.equal((await request("/users/getAccessToken", { cookie: verified.cookie })).status, 401);
+            assert.equal((await request("/users/login", { method: "POST", body: credentials })).status, 400);
+            const fresh = await request("/users/login", { method: "POST", body: { ...credentials, password } });
+            assert.equal(fresh.status, 200);
+            assert.equal(fresh.body.user.passwordRecovery, undefined);
+
+            rejectDelivery = true;
+            const failed = await recover("request", { phone: credentials.phone });
+            assert.equal(failed.status, 202);
+            assert.equal(failed.body.message, real.body.message);
+            assert.equal((await recover("verify", { challengeId: failed.body.challengeId, otp: deliveries[2] })).status, 400);
+
+            rejectDelivery = false;
+            await User.updateOne({ _id: registered.body.userId }, { $unset: { passwordRecovery: 1 } });
+            const expired = await recover("request", { phone: credentials.phone });
+            await User.updateOne({ _id: registered.body.userId }, { $set: { "passwordRecovery.expiresAt": new Date(0) } });
+            assert.equal((await recover("verify", { challengeId: expired.body.challengeId, otp: deliveries[3] })).status, 400);
+            process.env.PASSWORD_RECOVERY_SMS = "off";
+            assert.equal((await recover("request", { phone: credentials.phone })).status, 503);
+        } finally {
+            globalThis.fetch = nativeFetch;
+            if (previous === undefined) delete process.env.PASSWORD_RECOVERY_SMS;
+            else process.env.PASSWORD_RECOVERY_SMS = previous;
+        }
+    });
+
+    it("keeps registration on its original channel and uses only verified email for customer and admin recovery", async t => {
+        const { default: sdk } = await import("hostinger-mail-api-sdk");
+        const { emailModels } = await import("../services/email/emailSettings.js");
+        const { Settings } = emailModels();
+        await Settings.deleteMany({});
+        t.after(() => Settings.deleteMany({}));
+        const emailUrl = "/settings/email";
+        const rulesUrl = "/settings/notifications";
+        const adminRequest = (path, method = "GET", body) => request(path, { cookie: adminAuth.cookie, method, body });
+        const emailConfig = (await adminRequest(emailUrl)).body;
+        emailConfig.connections = [{ id: "api", type: "hostinger", name: "Test", secret: "synthetic-notification-secret" }];
+        Object.assign(emailConfig.senders[0], { connectionId: "api", mailboxId: "security-box" });
+        assert.equal((await adminRequest(emailUrl, "PUT", emailConfig)).status, 200);
+        const emailStep = { channel: "email", sender: "security" };
+        const setRule = (event, revision, steps) => adminRequest(rulesUrl + "/" + event, "PUT", { revision, rule: { mode: "single", steps } });
+        assert.equal((await request(rulesUrl, { cookie: customerAuth.cookie })).status, 401);
+        const registration = await setRule("REGISTRATION_OTP", 1, [emailStep]);
+        assert.equal(registration.status, 200);
+        assert.equal((await setRule("REGISTRATION_OTP", 1, [{ channel: "sms" }])).status, 409);
+        assert.equal((await setRule("REGISTRATION_OTP", 2, [{ ...emailStep, message: "{{password}}" }])).status, 400);
+        const previewUrl = rulesUrl + "/REGISTRATION_OTP/email-preview";
+        assert.equal((await request(previewUrl, { cookie: customerAuth.cookie })).status, 401);
+        const savedPreview = await adminRequest(previewUrl);
+        assert.equal(savedPreview.status, 200);
+        assert.match(savedPreview.body.html, />000000<\/p>/);
+        const draftPreview = message => adminRequest(previewUrl, "POST", {
+            revision: registration.body.revision,
+            rule: { mode: "single", steps: [{ ...emailStep, subject: "Draft verification", message }] },
+        });
+        assert.equal((await draftPreview("Missing code")).status, 400);
+        const preview = await draftPreview("<script> {{otp}}");
+        assert.equal(preview.status, 200);
+        assert.equal(preview.body.subject, "Draft verification");
+        assert.match(preview.body.html, /&lt;script&gt;/);
+        assert.doesNotMatch(preview.body.html, /<script>/);
+        assert.equal((await request("/settings/verification-channels")).body.registration, "email");
+        assert.equal((await adminRequest(emailUrl)).body.connections[0].credentialConfigured, true);
+        const disconnected = (await adminRequest(emailUrl)).body;
+        Object.assign(disconnected.senders[0], { connectionId: "", mailboxId: "" });
+        assert.equal((await adminRequest(emailUrl, "PUT", disconnected)).status, 400);
+        const deliveries = [];
+        t.mock.method(sdk.AccountApi.prototype, "getCurrentAccount", async () => ({
+            data: { data: { mailboxes: [{ resourceId: "security-box", address: "no-reply@zadapharmacy.com" }] } },
+        }));
+        t.mock.method(sdk.SendApi.prototype, "sendEmail", async (mailbox, message) => {
+            assert.equal(mailbox, "security-box");
+            assert.match(message.html, /Zada Pharmacy/);
+            deliveries.push({ to: message.to[0], code: message.text.match(/\b\d{6}\b/)?.[0] });
+        });
+        const account = { name: "Email registered", email: "email-verified@example.test", phone: "03161110011", password: "local-test-password" };
+        const register = body => request("/users/register", { method: "POST", body });
+        assert.equal((await register({ ...account, email: "03161110011@user.medicare.com" })).status, 400);
+        const created = await register(account);
+        assert.equal(created.status, 201);
+        assert.equal(created.body.channel, "email");
+        assert.equal(created.body.sent, true);
+        assert.equal(created.body.smsSent, false);
+        assert.equal((await setRule("REGISTRATION_OTP", 2, [{ channel: "sms" }])).status, 200);
+        const userId = created.body.userId;
+        await db.getLocalUserModel().updateOne({ _id: userId }, { $set: { phoneVerificationLastSentAt: new Date(0) } });
+        assert.equal((await request("/users/resend-otp", { method: "POST", body: { userId } })).body.channel, "email");
+        const otp = deliveries.at(-1).code;
+        const verify = () => request("/users/verify-phone", { method: "POST", body: { userId, otp } });
+        const verified = await verify();
+        assert.equal(verified.status, 200);
+        assert.equal(verified.body.user.isPhoneVerified, false);
+        assert.equal(verified.body.user.verifiedEmail, undefined);
+        assert.equal((await verify()).status, 400);
+        assert.equal((await request("/users/login", { method: "POST", body: { phone: account.phone, password: account.password } })).status, 403);
+        assert.equal((await request("/users/login", { method: "POST", body: { email: account.email, password: account.password } })).status, 200);
+        assert.equal((await setRule("PASSWORD_RESET_OTP", 3, [emailStep])).status, 200);
+        const recover = (action, body) => request("/users/password-recovery/" + action, { method: "POST", body });
+        const [recovery, fake] = await Promise.all([recover("request", { email: account.email }), recover("request", { email: customer.email })]);
+        assert.equal(recovery.status, 202);
+        assert.equal(fake.body.message, recovery.body.message);
+        assert.equal(deliveries.length, 3);
+        assert.equal(deliveries[2].to, account.email);
+        const grant = await recover("verify", { challengeId: recovery.body.challengeId, otp: deliveries[2].code });
+        assert.equal(grant.status, 200);
+        const reset = await recover("reset", { challengeId: recovery.body.challengeId, resetToken: grant.body.resetToken, password: "replacement-password" });
+        assert.equal(reset.status, 200);
+        assert.equal(reset.body.identifier, account.email);
+        const User = db.getLocalUserModel();
+        const adminEmail = "recovery-admin@example.test";
+        const recoveryAdmin = await User.create({ name: "Recovery admin", role: "admin", email: adminEmail,
+            verifiedEmail: adminEmail, password: account.password });
+        const unverifiedAdmin = await User.create({ name: "Unverified admin", role: "admin",
+            email: "recovery-unverified-admin@example.test", password: account.password });
+        const adminLogin = body => request("/users/login", { method: "POST", body: { email: adminEmail, ...body } });
+        const priorLogin = await adminLogin({ password: account.password });
+        assert.equal(priorLogin.status, 200);
+        const [adminRecovery, unverifiedRecovery] = await Promise.all([
+            recover("request", { email: adminEmail }), recover("request", { email: unverifiedAdmin.email }),
+        ]);
+        assert.equal(adminRecovery.status, 202);
+        assert.deepEqual({ ...unverifiedRecovery.body, challengeId: null }, { ...adminRecovery.body, challengeId: null });
+        assert.equal(deliveries.length, 4);
+        assert.equal(deliveries[3].to, adminEmail);
+        const adminProof = { challengeId: adminRecovery.body.challengeId, otp: deliveries[3].code };
+        const adminGrant = await recover("verify", adminProof);
+        assert.equal(adminGrant.status, 200);
+        assert.equal((await recover("verify", adminProof)).status, 400);
+        const adminReset = { challengeId: adminProof.challengeId, resetToken: adminGrant.body.resetToken, password: "new-admin-password" };
+        assert.equal((await recover("reset", adminReset)).status, 200);
+        assert.equal((await recover("reset", adminReset)).status, 400);
+        assert.equal((await request("/users/get/" + recoveryAdmin._id, { cookie: priorLogin.cookie })).status, 401);
+        assert.equal((await adminLogin({ password: account.password })).status, 400);
+        assert.equal((await adminLogin({ password: adminReset.password })).status, 200);
+        assert.equal((await User.findById(recoveryAdmin._id)).role, "admin");
+        const profile = (path, method = "GET", body) => request("/users/profile-email" + path, { cookie: customerAuth.cookie, method, body });
+        t.after(() => db.getLocalUserModel().updateOne({ _id: customer._id }, { $unset: { verifiedEmail: 1, emailVerification: 1 } }));
+        assert.deepEqual((await profile("")).body, { verified: false, available: true });
+        assert.equal((await profile("/send", "POST")).status, 200);
+        assert.equal(deliveries.at(-1).to, customer.email);
+        const profileProof = { otp: deliveries.at(-1).code };
+        assert.equal((await profile("/verify", "POST", profileProof)).body.verified, true);
+        assert.equal((await profile("/verify", "POST", profileProof)).status, 400);
+    });
+
+    it("advances fallback only after rejection and rechecks opt-out before a campaign is sent", async t => {
+        const { emailModels } = await import("../services/email/emailSettings.js");
+        const { businessModels } = await import("../services/businessRecords.js");
+        const { processNotificationOutbox } = await import("../services/notificationOutbox.js");
+        const { Outbox } = businessModels();
+        const { Settings } = emailModels();
+        const User = db.getLocalUserModel();
+        await Outbox.deleteMany({});
+        await Settings.deleteMany({});
+        t.after(async () => {
+            await Settings.deleteMany({});
+            await User.updateOne({ _id: customer._id }, { $unset: { verifiedEmail: 1, promotionPreferences: 1 } });
+            process.env.NOTIFICATION_WORKER = "off";
+        });
+        const adminRequest = (path, method = "GET", body) => request(path, { cookie: adminAuth.cookie, method, body });
+        const config = (await adminRequest("/settings/email")).body;
+        config.connections = [{ id: "api", type: "hostinger", name: "Test", secret: "synthetic-notification-secret" }];
+        Object.assign(config.senders[0], { connectionId: "api", mailboxId: "security-box" });
+        assert.equal((await adminRequest("/settings/email", "PUT", config)).status, 200);
+        const email = { channel: "email", sender: "security" };
+        const sms = { channel: "sms" };
+        await User.updateOne({ _id: customer._id }, { $set: { verifiedEmail: customer.email } });
+        assert.equal((await adminRequest("/settings/notifications/ORDER_PLACED", "PUT", {
+            revision: 1, rule: { mode: "fallback", steps: [email, sms] },
+        })).status, 200);
+        const p = await product();
+        const place = () => request("/orders/place-order", { method: "POST", cookie: customerAuth.cookie, body: orderPayload(p) });
+        const first = await place();
+        const second = await place();
+        assert.equal(first.status, 201);
+        assert.equal(second.status, 201);
+        await processNotificationOutbox({ deliver: async (_, step, contacts, values) => {
+            assert.equal(contacts.email, customer.email);
+            if (step.channel === "sms") {
+                assert.equal(values.orderId, first.body.order._id);
+                return { status: "accepted", provider: "fixture" };
+            }
+            return { status: values.orderId === first.body.order._id ? "rejected" : "unknown", provider: "fixture" };
+        } });
+        const fallback = await Outbox.findOne({ sourceId: first.body.order._id });
+        assert.deepEqual(fallback.deliveries.map(item => [item.channel, item.status]), [["email", "blocked"], ["sms", "accepted"]]);
+        const uncertain = await Outbox.findOne({ sourceId: second.body.order._id });
+        assert.equal(uncertain.status, "unknown");
+        assert.equal(uncertain.deliveries.length, 1);
+        const preferences = body => request("/users/promotion-preferences", { method: "PUT", cookie: customerAuth.cookie, body });
+        assert.equal((await preferences({ email: true, sms: false })).status, 200);
+        assert.equal((await adminRequest("/settings/notifications/PROMOTION_ANNOUNCEMENT", "PUT", {
+            revision: 2, rule: { mode: "single", steps: [email] },
+        })).status, 200);
+        const promotion = await db.getLocalPromotionModel().create({
+            title: "Test offer", status: "ACTIVE", type: "OFFER", discountType: "PERCENTAGE", discountValue: 10,
+            startTime: new Date(Date.now() - 1000), endTime: new Date(Date.now() + 60000),
+        });
+        process.env.NOTIFICATION_WORKER = "on";
+        const queue = () => adminRequest(`/promotions/${promotion._id}/notifications`, "POST", { revision: 0, settingsRevision: 3 });
+        assert.equal((await queue()).body.queued, 1);
+        assert.equal((await queue()).status, 409);
+        assert.equal((await preferences({ email: false, sms: false })).status, 200);
+        let called = false;
+        await processNotificationOutbox({ deliver: async () => { called = true; return { status: "accepted" }; } });
+        assert.equal(called, false);
+        assert.equal((await Outbox.findOne({ sourceId: promotion._id })).errorCode, "promotion_consent_unavailable");
+        assert.equal((await adminRequest("/settings/notifications/SUPPORT_REPLY", "PUT", {
+            revision: 3, rule: { mode: "single", steps: [email] },
+        })).status, 200);
+        const support = { email: customer.email, reply: "A support reply", requestId: randomUUID(), revision: 4 };
+        assert.equal((await adminRequest("/settings/notifications/support/reply", "POST", support)).status, 202);
+        assert.equal((await adminRequest("/settings/notifications/support/reply", "POST", support)).status, 409);
+        const supportEvents = await Outbox.find({ eventName: "SUPPORT_REPLY" });
+        assert.equal(supportEvents.length, 1);
+        assert.ok(!JSON.stringify(supportEvents).includes(support.reply));
     });
 
     it("uses a private prescription to approve exactly one matching checkout", async () => {

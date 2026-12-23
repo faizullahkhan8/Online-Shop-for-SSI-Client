@@ -3,11 +3,12 @@ import { toast } from "react-toastify";
 import apiClient from "../apiClient";
 import { SMS_TEMPLATE_ROUTES } from "../routes";
 
-export const useSmsTemplates = () => {
+export const useSmsTemplates = (active = true) => {
     const queryClient = useQueryClient();
 
-    const { data: templates = [], isLoading: fetchLoading, refetch: fetchTemplates } = useQuery({
+    const { data: templates = [], isLoading: fetchLoading, error, refetch: fetchTemplates } = useQuery({
         queryKey: ["sms-templates"],
+        enabled: active,
         queryFn: async () => {
             const response = await apiClient.get(SMS_TEMPLATE_ROUTES.GET_ALL);
             if (response.data && response.data.templates) {
@@ -69,6 +70,7 @@ export const useSmsTemplates = () => {
 
     return {
         loading: fetchLoading || updateMutation.isPending || seedMutation.isPending,
+        error,
         templates,
         fetchTemplates,
         updateTemplate,

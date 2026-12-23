@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
 import SectionHeader from "./SectionHeader";
-import { getImageUrl, handleImageError } from "../../utils/imageHelper";
+import { getSizedImage, handleImageError } from "../../utils/imageHelper";
 
 const CategoriesSection = ({ config, categories }) => {
     const hasCustomAction = Boolean(config.ctaText && config.ctaLink && config.ctaLink !== "/categories");
@@ -30,7 +30,9 @@ const CategoriesSection = ({ config, categories }) => {
                             >
                                 {cat.image ? (
                                     <img
-                                        src={getImageUrl(cat.image)}
+                                        {...getSizedImage(cat.image, "category", [160])}
+                                        loading="lazy"
+                                        decoding="async"
                                         alt={cat.name}
                                         onError={(e) => handleImageError(e, "category")}
                                         className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"

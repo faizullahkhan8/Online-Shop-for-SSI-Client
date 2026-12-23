@@ -31,13 +31,17 @@ import { useLogoutUser } from "../../api/hooks/user.api";
 import { useQueryClient } from "@tanstack/react-query";
 import { useGetUnreadOrdersCount } from "../../api/hooks/orders.api";
 import { useGetUnreadPrescriptionsCount } from "../../api/hooks/prescription.api";
-import { useDispatch } from "react-redux";
+import { useDispatch, useSelector } from "react-redux";
 import { logout } from "../../store/slices/authSlice";
 import { useSocket } from "../../context/SocketContext";
+import { staffAreas } from "../../utils/staffAccess";
 
 const AdminSidebar = ({ mobile = false, onNavigate }) => {
     const [collapsed, setCollapsed] = useState(false);
     const location = useLocation();
+    const role = useSelector(state => state.auth.user?.role);
+    const isAdmin = role === "admin";
+    const area = staffAreas[role];
 
     const { logoutUser, loading } = useLogoutUser({});
     const dispatch = useDispatch();
@@ -51,8 +55,8 @@ const AdminSidebar = ({ mobile = false, onNavigate }) => {
         }
     };
 
-    const { count: unreadOrders } = useGetUnreadOrdersCount();
-    const { count: unreadPrescriptions } = useGetUnreadPrescriptionsCount();
+    const { count: unreadOrders } = useGetUnreadOrdersCount(isAdmin);
+    const { count: unreadPrescriptions } = useGetUnreadPrescriptionsCount(isAdmin || role === "pharmacist");
     const { socket, SOCKET_EVENTS } = useSocket();
     const queryClient = useQueryClient();
 
@@ -167,6 +171,7 @@ const AdminSidebar = ({ mobile = false, onNavigate }) => {
                         },
                     }}
                 >
+                    {isAdmin ? <>
                     <MenuItem
                         component={<NavLink to="/admin-dashboard" />}
                         icon={<LayoutDashboard size={18} />}
@@ -250,7 +255,7 @@ const AdminSidebar = ({ mobile = false, onNavigate }) => {
                     <SubMenu
                         label="Orders"
                         icon={<ShoppingCart size={18} />}
-                        defaultOpen={location.pathname.includes("orders")}
+                        defaultOpen={location.pathname.includes("orders") || location.pathname.includes("/returns")}
                         suffix={
                             unreadOrders > 0 && (
                                 <span className="bg-red-500 text-white text-xs font-bold px-1.5 py-0.5 rounded-full flex items-center justify-center min-w-[20px] mr-2">
@@ -279,6 +284,9 @@ const AdminSidebar = ({ mobile = false, onNavigate }) => {
                             icon={<Plus size={16} />}
                         >
                             Add Manual Order
+                        </MenuItem>
+                        <MenuItem component={<NavLink to="/admin-dashboard/returns" />} icon={<Package size={16} />}>
+                            Returns and Exchanges
                         </MenuItem>
                     </SubMenu>
 
@@ -363,7 +371,7 @@ const AdminSidebar = ({ mobile = false, onNavigate }) => {
                     </MenuItem>
 
                     <MenuItem
-                        component={<NavLink to="/admin-dashboard/sms-templates" />}
+                        component={<NavLink to="/admin-dashboard/settings?tab=templates&channel=sms" />}
                         icon={<MessageSquare size={18} />}
                     >
                         SMS Templates
@@ -375,6 +383,13 @@ const AdminSidebar = ({ mobile = false, onNavigate }) => {
                     >
                         Settings
                     </MenuItem>
+                    </> : area && <MenuItem
+                        component={<NavLink to={`/admin-dashboard/${area.path}`} />}
+                        icon={<LayoutDashboard size={18} />}
+                        suffix={role === "pharmacist" && unreadPrescriptions > 0 ? unreadPrescriptions : undefined}
+                    >
+                        {area.label}
+                    </MenuItem>}
 
                     {/* Bottom Actions */}
                     <div className="mt-6 pt-4 border-t border-gray-200">

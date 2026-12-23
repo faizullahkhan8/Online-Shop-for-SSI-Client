@@ -10,6 +10,8 @@ import { Menu, ShoppingBag, FileText, ArrowRight } from "lucide-react";
 
 import { createPortal } from "react-dom";
 import { useDialog } from "../hooks/useDialog";
+import { useSelector } from "react-redux";
+import { useReturnUpdates } from "../hooks/useReturnUpdates";
 
 const AdminNavigation = ({ onClose }) => {
     const panelRef = useRef(null);
@@ -30,14 +32,15 @@ const AdminLayout = () => {
         desktop.addEventListener("change", closeOnDesktop);
         return () => desktop.removeEventListener("change", closeOnDesktop);
     }, []);
-    const { socket, joinAdmin } = useSocket();
+    const { socket, joinAdmin, isConnected } = useSocket();
+    useReturnUpdates(socket, isConnected);
+    const isAdmin = useSelector(state => state.auth.user?.role === "admin");
     const navigate = useNavigate();
 
     useEffect(() => {
         if (!socket) return;
 
-        // Guarantee that admin is always joined into admin_room when viewing admin layout
-        joinAdmin();
+        if (isAdmin) joinAdmin();
 
         // Handler for New Order
         const handleNewOrder = (data) => {
@@ -111,7 +114,7 @@ const AdminLayout = () => {
             socket.off(SOCKET_EVENTS.ORDER_NEW, handleNewOrder);
             socket.off(SOCKET_EVENTS.PRESCRIPTION_NEW, handleNewPrescription);
         };
-    }, [socket, navigate, joinAdmin]);
+    }, [socket, navigate, joinAdmin, isAdmin]);
 
     return (
         <div className="admin-workspace flex h-dvh bg-surface overflow-hidden">

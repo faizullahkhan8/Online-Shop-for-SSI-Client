@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
-import { getImageUrl, handleImageError } from "../../utils/imageHelper";
+import { getSizedImage, handleImageError } from "../../utils/imageHelper";
 
 const PromoBanners = ({ config }) => {
     return (
@@ -27,7 +27,9 @@ const PromoBanners = ({ config }) => {
                         {b.image && (
                             <>
                                 <img
-                                    src={getImageUrl(b.image, "banner")}
+                                    {...getSizedImage(b.image, "banner", [480, 768, 1200], "(max-width: 639px) 100vw, 50vw")}
+                                    loading="lazy"
+                                    decoding="async"
                                     alt={b.title}
                                     onError={(e) => handleImageError(e, "banner")}
                                     className="absolute inset-0 w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"

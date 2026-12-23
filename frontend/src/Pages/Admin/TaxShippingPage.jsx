@@ -14,6 +14,9 @@ import LocationPicker from "../../Components/LocationPicker.jsx";
 import { allCities } from "../../utils/pakistanData.js";
 
 import { SettingsTabs, SettingsTabPanel } from "../../Components/SettingsTabs";
+import EmailSettingsPanel from "../../Components/EmailSettingsPanel";
+import NotificationSettingsPanel from "../../Components/NotificationSettingsPanel";
+import TemplatesSettingsPanel from "../../Components/TemplatesSettingsPanel";
 
 const DEFAULT_ADV_SHIPPING = {
     calculationMethod: "flat",
@@ -34,7 +37,7 @@ const DEFAULT_ADV_SHIPPING = {
 const TaxShippingSettings = () => {
     const [searchParams, setSearchParams] = useSearchParams();
     const tabId = useId();
-    const activeTab = ["tax", "shipping", "payments", "sms"].includes(searchParams.get("tab")) ? searchParams.get("tab") : "tax";
+    const activeTab = ["tax", "shipping", "payments", "sms", "email", "templates", "notifications"].includes(searchParams.get("tab")) ? searchParams.get("tab") : "tax";
     const changeTab = tab => setSearchParams(previous => {
         const next = new URLSearchParams(previous);
         next.set("tab", tab);
@@ -57,6 +60,7 @@ const TaxShippingSettings = () => {
     });
 
     const [isDetectingLocation, setIsDetectingLocation] = useState(false);
+    const [freeDeliveryCities, setFreeDeliveryCities] = useState("");
 
     const handleDetectLocation = () => {
         setIsDetectingLocation(true);
@@ -88,6 +92,7 @@ const TaxShippingSettings = () => {
 
     useEffect(() => {
         if (settingsData?.settings) {
+            setFreeDeliveryCities((settingsData.settings.advancedShipping?.freeDeliveryCities || []).join(", "));
             setForm({
                 taxAmount: Number(settingsData.settings.taxAmount) || 0,
                 shippingFee: Number(settingsData.settings.shippingFee) || 0,
@@ -114,6 +119,7 @@ const TaxShippingSettings = () => {
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        const cities = [...new Set(freeDeliveryCities.split(",").map(city => city.trim()).filter(Boolean))];
         if (form.advancedShipping.freeDeliveryEnabled && (!Number.isFinite(Number(form.advancedShipping.freeDeliveryRadiusKm)) || Number(form.advancedShipping.freeDeliveryRadiusKm) < 0.01)) {
             changeTab("shipping");
             toast.error("Enter a free-delivery radius of at least 0.01 km.");
@@ -124,7 +130,7 @@ const TaxShippingSettings = () => {
             shippingFee: Number(form.shippingFee) || 0,
             shippingMethod: form.shippingMethod,
             paymentMethods: form.paymentMethods,
-            advancedShipping: form.advancedShipping,
+            advancedShipping: { ...form.advancedShipping, freeDeliveryCities: cities },
             smsProvider: form.smsProvider,
             smsConfiguration: form.smsFields[form.smsProvider] || {},
         });
@@ -229,7 +235,7 @@ const TaxShippingSettings = () => {
                         Settings
                     </h2>
                     <p className="text-sm text-gray-500 mt-0.5">
-                        Manage tax, shipping, payment methods and SMS services
+                        Manage tax, shipping, payment methods and messaging
                     </p>
                 </div>
             </header>
@@ -239,6 +245,7 @@ const TaxShippingSettings = () => {
             {/* Form */}
             <form
                 onSubmit={handleSubmit}
+                hidden={["email", "templates", "notifications"].includes(activeTab)}
                 className="bg-white rounded-2xl p-6 border border-gray-200 shadow-sm transition-colors duration-200 space-y-6"
             >
                 {/* Charges Section */}
@@ -321,13 +328,18 @@ const TaxShippingSettings = () => {
                                     <input type="checkbox" checked={form.advancedShipping.freeDeliveryEnabled} onChange={e => updateAdv("freeDeliveryEnabled", e.target.checked)} className="h-4 w-4 accent-primary-dark" />
                                     Free delivery within a radius
                                 </label>
-                                <p className="text-sm text-gray-600">Offer free delivery near your store. Outside this area, your selected shipping rules apply.</p>
+                                <p className="text-sm text-gray-600">Free delivery applies when the checkout city is eligible and the delivery pin is inside the radius. Otherwise, your selected shipping rules apply.</p>
                                 {form.advancedShipping.freeDeliveryEnabled && <FormField className="max-w-xs space-y-1.5">
                                     <FieldLabel>Free-delivery radius (km)</FieldLabel>
                                     <Input type="number" min="0.01" step="any" value={form.advancedShipping.freeDeliveryRadiusKm}
                                         onInvalid={() => changeTab("shipping")}
                                         onChange={e => updateAdv("freeDeliveryRadiusKm", e.target.value === "" ? "" : Number(e.target.value))} />
                                     <p className="text-xs text-gray-500">Straight-line distance from the store pin, including the circle boundary.</p>
+                                </FormField>}
+                                {form.advancedShipping.freeDeliveryEnabled && <FormField hint="Separate city names with commas. Leave empty to offer free delivery anywhere within the radius.">
+                                    <FieldLabel>Eligible cities for free delivery</FieldLabel>
+                                    <Input name="freeDeliveryCities" value={freeDeliveryCities} placeholder="e.g. Bannu, Islamabad"
+                                        onChange={e => setFreeDeliveryCities(e.target.value)} />
                                 </FormField>}
                             </div>
 
@@ -673,7 +685,7 @@ const TaxShippingSettings = () => {
 
                 {/* Submit Button */}
                 <div className="border-t border-gray-200 pt-5">
-                    <p className="mb-3 text-sm text-gray-500">Save applies your changes across all settings tabs.</p>
+                    <p className="mb-3 text-sm text-gray-500">Save applies changes to tax, shipping, payments and SMS.</p>
                     <button
                         type="submit"
                         disabled={updateLoading || settingsLoading}
@@ -693,6 +705,15 @@ const TaxShippingSettings = () => {
                     </button>
                 </div>
             </form>
+            <SettingsTabPanel active={activeTab} name="email" id={tabId}>
+                <EmailSettingsPanel active={activeTab === "email"} />
+            </SettingsTabPanel>
+            <SettingsTabPanel active={activeTab} name="templates" id={tabId}>
+                <TemplatesSettingsPanel active={activeTab === "templates"} />
+            </SettingsTabPanel>
+            <SettingsTabPanel active={activeTab} name="notifications" id={tabId}>
+                <NotificationSettingsPanel active={activeTab === "notifications"} />
+            </SettingsTabPanel>
         </div>
     );
 };

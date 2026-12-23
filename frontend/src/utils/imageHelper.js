@@ -11,6 +11,9 @@ export const PLACEHOLDERS = {
 export const getImageUrl = (img, type = "default") => {
     if (!img) return PLACEHOLDERS[type] || PLACEHOLDERS.default;
     if (typeof img !== "string") return PLACEHOLDERS[type] || PLACEHOLDERS.default;
+    if (/^\/?assets\//.test(img) || img === "/logo.png" || img === "logo.png" || img === "/vite.svg" || img === "vite.svg") {
+        return `/${img.replace(/^\/+/, "")}`;
+    }
     if (
         img.startsWith("http://") ||
         img.startsWith("https://") ||
@@ -43,6 +46,9 @@ export function getSizedImage(img, type, widths, sizes) {
 }
 
 export const handleImageError = (e, type = "default") => {
-    e.target.onerror = null;
-    e.target.src = PLACEHOLDERS[type] || PLACEHOLDERS.default;
+    const fallback = PLACEHOLDERS[type] || PLACEHOLDERS.default;
+    const image = e.currentTarget;
+    if (image.getAttribute("src") === fallback) return;
+    image.removeAttribute("srcset");
+    image.src = fallback;
 };

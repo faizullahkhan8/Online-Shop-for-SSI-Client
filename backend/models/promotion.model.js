@@ -31,6 +31,9 @@ const promotionSchema = new Schema(
             type: Number,
             default: 0,
         },
+        notificationCursor: { type: SchemaTypes.ObjectId, select: false },
+        notificationRevision: { type: Number, select: false },
+        notificationsQueued: { type: Boolean, select: false },
     },
     {
         timestamps: true,

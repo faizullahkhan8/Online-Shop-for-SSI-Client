@@ -1,26 +1,29 @@
 import { PageLoading } from "../Components/UI/PageLoading";
-import { useEffect, useState } from "react";
-import { useLocation, useNavigate, Link } from "react-router-dom";
+import { useEffect } from "react";
+import { useLocation, useNavigate, Link, useParams } from "react-router-dom";
 import { useGetOrderById } from "../api/hooks/orders.api";
 import {
     CheckCircle2,
     Truck,
     PackageCheck,
     ArrowRight,
-    Loader2,
     MapPin,
     CreditCard,
     Receipt,
     ShoppingBag,
-    PartyPopper
+    CircleAlert
 } from "lucide-react";
 import Button from "../UI/Button";
 import { getImageUrl, handleImageError } from "../utils/imageHelper";
+import { orderReceipt } from "../utils/orderReceipt";
+import OrderReceiptActions from "../Components/OrderReceiptActions";
+import OrderReturns from "../Components/OrderReturns";
 
 const OrderSuccessPage = () => {
     const location = useLocation();
     const navigate = useNavigate();
-    const orderId = location.state?.orderId;
+    const { orderId: historyOrderId } = useParams();
+    const orderId = historyOrderId || location.state?.orderId;
     const { data, loading, error } = useGetOrderById(orderId);
     const order = data?.order || null;
 
@@ -34,78 +37,60 @@ const OrderSuccessPage = () => {
 
     if (error || !order) return <p role="alert" className="p-8">Could not load the order. <Link to="/orders">View your orders</Link></p>;
 
-    const itemsSubtotal = order.items?.reduce(
-        (sum, item) => sum + (item.totalAmount || item.quantity * item.price),
-        0,
-    );
-    const taxAmount = Number(order.taxAmount) || 0;
-    const shippingFee = Number(order.shippingFee) || 0;
-    const grandTotal = Number(order.grandTotal) || 0;
+    const receipt = orderReceipt(order);
+    const orderTotal = receipt.totals.find(([label]) => label === "Order total")[1];
 
     return (
-        <div className="bg-[#FAFBF9] min-h-screen py-12 lg:py-20 font-sans selection:bg-primary/10 selection:text-primary relative overflow-hidden">
-            {/* Background Blob Effects */}
-            <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[800px] h-[800px] bg-primary/5 rounded-full blur-[100px] pointer-events-none" />
-            <div className="absolute top-40 right-10 w-[400px] h-[400px] bg-primary-pale/20 rounded-full blur-[80px] pointer-events-none" />
-
-            <div className="site-shell relative z-10">
+        <div className="min-h-screen bg-[#FAFBF9] py-6 font-sans sm:py-12">
+            <div className="site-shell">
                 <div className="max-w-3xl mx-auto">
 
                     {/* Header Card */}
-                    <div className="bg-white rounded-t-3xl shadow-sm border border-gray-100 p-10 text-center relative overflow-hidden">
+                    <div className="relative overflow-hidden rounded-t-3xl border border-gray-200 bg-white px-5 py-7 text-center sm:p-9">
                         <div className="absolute inset-x-0 top-0 h-2 bg-gradient-to-r from-primary-light via-primary to-primary-dark" />
 
-                        <div className="inline-flex items-center justify-center w-24 h-24 bg-primary-pale/30 rounded-full mb-6 relative">
-                            <div className="absolute inset-0 bg-primary/10 rounded-full animate-ping opacity-50" />
-                            <PartyPopper size={48} className="text-primary relative z-10 drop-shadow-sm" />
+                        <div className="mb-4 inline-flex size-14 items-center justify-center rounded-full bg-primary-pale/40 text-primary-dark">
+                            {receipt.cancelled ? <CircleAlert size={28} aria-hidden="true" /> : <CheckCircle2 size={28} aria-hidden="true" />}
                         </div>
 
                         <h1 className="text-3xl md:text-4xl font-extrabold text-gray-900 tracking-tight mb-3">
-                            Thank you for your order!
+                                {historyOrderId ? "Order details" : receipt.cancelled ? "Order cancelled" : "Order received"}
                         </h1>
-                        <p className="text-gray-500 font-medium max-w-md mx-auto mb-8">
-                            We've received your order and are getting it ready to be shipped. We will notify you when it's on its way.
+                        <p className="mx-auto mb-5 max-w-md text-sm text-gray-600 sm:text-base">
+                            {historyOrderId || receipt.cancelled ? "You can keep a copy of this order for your records." : "Thank you for shopping with Zada Pharmacy. You can check progress in your order history."}
                         </p>
 
                         <div className="flex flex-wrap items-center justify-center gap-4">
                             <span className="px-4 py-2 bg-gray-50 text-gray-700 rounded-xl font-bold text-sm border border-gray-200">
-                                Order #{order._id.substring(0, 8).toUpperCase()}
+                                Order #{receipt.reference}
                             </span>
-                            <span className="px-4 py-2 bg-primary/10 text-primary-dark rounded-xl font-bold text-sm border border-primary/20 flex items-center gap-2">
-                                <CheckCircle2 size={16} />
-                                Payment Successful
+                            <span className={`rounded-xl border px-4 py-2 text-sm font-bold ${receipt.paid ? "border-green-200 bg-green-50 text-green-800" : "border-gray-200 bg-gray-50 text-gray-800"}`}>
+                                {receipt.paymentStatus}
                             </span>
                         </div>
                     </div>
-
                     {/* Order Details Body */}
-                    <div className="bg-white shadow-sm border-x border-b border-gray-100 p-8 md:p-10 rounded-b-3xl">
+                    <div className="rounded-b-3xl border-x border-b border-gray-200 bg-white p-4 shadow-sm sm:p-8">
 
                         {/* Status Grid */}
-                        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-10 pb-10 border-b border-gray-100">
-                            <InfoTile icon={<Truck size={20} />} label="Delivery Method" value={order.shippingMethod || "Standard"} />
-                            <InfoTile icon={<CreditCard size={20} />} label="Payment" value={order.payment?.method === 'cod' || order.payment?.method === 'COD' ? 'Cash on Delivery' : 'Online Payment'} />
-                            <InfoTile icon={<PackageCheck size={20} />} label="Status" value="Processing" highlight />
-                            <InfoTile icon={<Receipt size={20} />} label="Total Paid" value={`Rs ${grandTotal.toLocaleString()}`} />
+                        <div className="mb-6 grid grid-cols-2 gap-3 border-b border-gray-100 pb-6 md:grid-cols-4">
+                            <InfoTile icon={<Truck size={20} />} label="Delivery method" value={receipt.delivery} />
+                            <InfoTile icon={<CreditCard size={20} />} label="Payment method" value={receipt.method} />
+                            <InfoTile icon={<PackageCheck size={20} />} label="Order status" value={receipt.status} highlight />
+                            <InfoTile icon={<Receipt size={20} />} label="Order total" value={orderTotal} />
                         </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-12">
+                        <div className="mb-6 grid grid-cols-1 gap-6 md:grid-cols-2">
                             {/* Delivery Information */}
                             <div className="flex flex-col h-full">
                                 <h3 className="text-base font-bold text-gray-900 uppercase tracking-widest mb-6 flex items-center gap-2">
                                     <MapPin className="text-primary" size={18} />
-                                    Delivery Address
+                                    {receipt.pickup ? "Pickup details" : "Delivery address"}
                                 </h3>
                                 <div className="bg-gray-50/80 p-6 rounded-2xl border border-gray-100 flex-1">
-                                    <p className="font-bold text-gray-900 text-lg mb-2">{order.recipient?.name || order.user?.name || "Customer"}</p>
-                                    <p className="text-gray-600 leading-relaxed mb-4">
-                                        {order.recipient?.street}<br />
-                                        {order.recipient?.city}{order.recipient?.state ? `, ${order.recipient.state}` : ''}<br />
-                                        {order.recipient?.country}{order.recipient?.postalCode ? `, ${order.recipient.postalCode}` : ''}
-                                    </p>
-                                    <p className="text-sm font-semibold text-gray-700 bg-white inline-block px-3 py-1.5 rounded-lg border border-gray-200">
-                                        📞 {order.recipient?.phone || order.user?.phone || "No phone"}
-                                    </p>
+                                    <p className="mb-2 break-words text-lg font-bold text-gray-900">{receipt.recipient}</p>
+                                    {receipt.pickup ? <p className="text-gray-600">Collect your order at Zada Pharmacy.</p>
+                                        : receipt.address.map((line, index) => <p className="break-words leading-relaxed text-gray-600" key={index}>{line}</p>)}
                                 </div>
                             </div>
 
@@ -115,28 +100,26 @@ const OrderSuccessPage = () => {
                                     <ShoppingBag className="text-primary" size={18} />
                                     Order Summary
                                 </h3>
-                                <div className="bg-white border border-gray-100 p-6 rounded-2xl flex-1 shadow-sm">
+                                <div className="flex-1 rounded-2xl border border-gray-100 bg-white p-3 shadow-sm sm:p-6">
                                     <div className="space-y-4 mb-6">
-                                        {order.items?.map((item) => (
-                                            <div key={item.product?._id || item.product} className="flex gap-4">
-                                                <div className="w-16 h-16 rounded-xl bg-gray-50 flex items-center justify-center p-2 border border-gray-100 shrink-0">
+                                        {receipt.lines.map((line, index) => (
+                                            <div key={line.id || index} className="flex items-center gap-2.5 sm:gap-3">
+                                                <div className="flex size-11 shrink-0 items-center justify-center rounded-lg border border-gray-100 bg-gray-50 p-1 sm:size-14">
                                                     <img
-                                                        src={getImageUrl(item.image || item.product?.image)}
-                                                        alt={item.name}
+                                                        src={getImageUrl(order.items[index].image || order.items[index].product?.image)}
+                                                        alt=""
                                                         className="w-full h-full object-contain mix-blend-multiply"
                                                         onError={(e) => handleImageError(e, "product")}
                                                     />
                                                 </div>
-                                                <div className="flex-1 flex flex-col justify-center">
-                                                    <p className="text-sm font-bold text-gray-900 line-clamp-1">{item.name || item.product?.name || "Product Item"}</p>
-                                                    {item.variantName && (
-                                                        <p className="text-xs font-semibold text-primary mt-0.5">{item.variantName}</p>
-                                                    )}
-                                                    <p className="text-xs font-semibold text-gray-500 mt-0.5">Qty: {item.quantity}</p>
+                                                <div className="min-w-0 flex-1">
+                                                    <p className="break-words text-sm font-bold text-gray-900">{line.name}</p>
+                                                    {line.variant && <p className="break-words text-xs text-gray-600">{line.variant}</p>}
+                                                    <p className="mt-0.5 text-xs text-gray-600">Qty {line.quantity}{line.cancelled && " · Cancelled"}</p>
                                                 </div>
                                                 <div className="flex items-center">
                                                     <span className="text-sm font-bold text-gray-900">
-                                                        Rs {(item.totalAmount || item.quantity * item.price).toLocaleString()}
+                                                        {line.total}
                                                     </span>
                                                 </div>
                                             </div>
@@ -144,31 +127,19 @@ const OrderSuccessPage = () => {
                                     </div>
 
                                     <div className="pt-4 border-t border-gray-100 space-y-3">
-                                        <div className="flex justify-between items-center text-sm font-semibold text-gray-500">
-                                            <span>Subtotal</span>
-                                            <span className="text-gray-900">Rs {itemsSubtotal.toLocaleString()}</span>
-                                        </div>
-                                        <div className="flex justify-between items-center text-sm font-semibold text-gray-500">
-                                            <span>Tax</span>
-                                            <span className="text-gray-900">Rs {taxAmount.toLocaleString()}</span>
-                                        </div>
-                                        <div className="flex justify-between items-center text-sm font-semibold text-gray-500">
-                                            <span>Shipping</span>
-                                            <span className="text-gray-900">Rs {shippingFee.toLocaleString()}</span>
-                                        </div>
-                                        <div className="flex justify-between items-center pt-4 mt-2 border-t border-gray-100">
-                                            <span className="text-sm font-black text-gray-900 uppercase tracking-widest">Total</span>
-                                            <span className="text-2xl font-black text-primary">
-                                                Rs {grandTotal.toLocaleString()}
-                                            </span>
-                                        </div>
+                                        {receipt.totals.map(([label, value]) => (
+                                            <div key={label} className={`flex justify-between gap-2 text-sm ${label === "Order total" ? "border-t border-gray-100 pt-3 font-bold text-gray-900" : "text-gray-700"}`}>
+                                                <span>{label}</span><span className="shrink-0 tabular-nums">{value}</span>
+                                            </div>
+                                        ))}
                                     </div>
                                 </div>
                             </div>
                         </div>
 
                         {/* Action Buttons */}
-                        <div className="mt-12 flex flex-col sm:flex-row justify-center gap-4">
+                        <OrderReceiptActions receipt={receipt} />
+                        <div className="mt-6 flex flex-col justify-center gap-3 sm:flex-row">
                             <Link to="/orders">
                                 <Button className="w-full sm:w-auto !px-8 !py-3.5 !rounded-xl !text-sm !font-bold flex items-center justify-center gap-2">
                                     View Order History
@@ -183,6 +154,7 @@ const OrderSuccessPage = () => {
                         </div>
 
                     </div>
+                    {historyOrderId && order.status === "delivered" && <div className="mt-5"><OrderReturns key={orderId} orderId={orderId} /></div>}
                 </div>
             </div>
         </div>

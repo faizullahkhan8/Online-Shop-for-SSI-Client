@@ -35,6 +35,7 @@ const cartSlice = createSlice({
                     variantName: newItem.variantName,
                     selectedVariant: newItem.selectedVariant,
                     name: newItem.name,
+                    requiresPrescription: newItem.requiresPrescription,
                     price: priceToUse,
                     originalPrice: newItem.price,
                     stock: newItem.stock,
@@ -46,6 +47,7 @@ const cartSlice = createSlice({
             } else {
                 if (newItem.slug) existingItem.slug = newItem.slug;
                 if (newItem.stock !== undefined) existingItem.stock = Number(newItem.stock);
+                if (typeof newItem.requiresPrescription === "boolean") existingItem.requiresPrescription = newItem.requiresPrescription;
                 existingItem.price = Number(priceToUse);
                 const potentialQty = existingItem.quantity + qty;
                 existingItem.quantity = existingItem.stock !== undefined && potentialQty > existingItem.stock

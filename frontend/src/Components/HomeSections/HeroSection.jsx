@@ -1,13 +1,14 @@
 import { useState, useEffect, useCallback } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { Link } from "react-router-dom";
-import { handleImageError } from "../../utils/imageHelper";
+import { getSizedImage, handleImageError } from "../../utils/imageHelper";
 import { useGetHeroSlides } from "../../api/hooks/hero.api.js";
 
 const HeroSection = () => {
     const { slides, loading } = useGetHeroSlides();
     const [heroSlide, setHeroSlide] = useState(0);
+    const [displayedSlide, setDisplayedSlide] = useState(null);
     const [isPaused, setIsPaused] = useState(false);
+    const currentSlide = heroSlide % (slides.length || 1);
 
     const goToSlide = useCallback((idx) => {
         setHeroSlide(idx);
@@ -22,14 +23,16 @@ const HeroSection = () => {
     }, [slides]);
 
     useEffect(() => {
-        if (!slides || slides.length <= 1 || isPaused) return;
-        const t = setInterval(() => setHeroSlide((p) => (p + 1) % slides.length), 5500);
-        return () => clearInterval(t);
-    }, [slides, isPaused]);
+        if (slides.length <= 1 || isPaused || displayedSlide !== currentSlide) return;
+        const timer = setInterval(() => {
+            if (!document.hidden && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) nextSlide();
+        }, 5500);
+        return () => clearInterval(timer);
+    }, [slides.length, isPaused, displayedSlide, currentSlide, nextSlide]);
 
     return (
         <div
-            className="relative w-full h-[250px] sm:h-[350px] md:h-[450px] xl:h-[500px] overflow-hidden group bg-gray-100"
+            className="relative aspect-[3/1] w-full overflow-hidden group bg-gray-100"
             onMouseEnter={() => setIsPaused(true)}
             onMouseLeave={() => setIsPaused(false)}
         >
@@ -47,21 +50,22 @@ const HeroSection = () => {
             ) : (
                 <>
                     {slides.map((slide, idx) => {
-                        const isActive = idx === heroSlide;
-                        const imageUrl = slide.image?.startsWith("http")
-                            ? slide.image
-                            : `${import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT}/${slide.image}`;
+                        if (idx !== currentSlide && idx !== displayedSlide) return null;
+                        const isVisible = idx === (displayedSlide ?? currentSlide);
 
                         return (
                             <div
                                 key={slide._id || idx}
-                                className={`absolute inset-0 w-full h-full transition-all duration-700 ease-in-out ${isActive ? "opacity-100 z-10 scale-100" : "opacity-0 z-0 scale-105 pointer-events-none"}`}
+                                aria-hidden={!isVisible}
+                                className={`absolute inset-0 transition-opacity duration-300 motion-reduce:transition-none ${isVisible ? "z-10 opacity-100" : "pointer-events-none opacity-0"}`}
                             >
                                 <img
-                                    src={imageUrl}
-                                    alt="Hero Banner"
+                                    {...getSizedImage(slide.image, "carousel", [320, 480, 640, 960, 1280, 1600, 1920], "100vw")}
+                                    alt={slide.title || "Zada Pharmacy banner"}
+                                    fetchPriority={idx === currentSlide && displayedSlide === null ? "high" : "auto"}
+                                    onLoad={() => { if (idx === currentSlide) setDisplayedSlide(idx); }}
                                     onError={(e) => handleImageError(e, "carousel")}
-                                    className="w-full h-full object-cover object-center"
+                                    className="w-full h-full object-contain object-center"
                                 />
                             </div>
                         );
@@ -96,7 +100,8 @@ const HeroSection = () => {
                                         key={idx}
                                         onClick={() => goToSlide(idx)}
                                         aria-label={`Go to slide ${idx + 1}`}
-                                        className={`h-2 rounded-full transition-all duration-300 cursor-pointer shadow-sm ${heroSlide === idx
+                                        aria-current={currentSlide === idx ? "true" : undefined}
+                                        className={`h-2 rounded-full transition-all duration-300 cursor-pointer shadow-sm ${currentSlide === idx
                                             ? "w-8 bg-primary"
                                             : "w-2 bg-white/60 hover:bg-white"
                                             }`}

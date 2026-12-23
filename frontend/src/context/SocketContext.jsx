@@ -13,6 +13,7 @@ export const SOCKET_EVENTS = {
     // Server to Client
     ORDER_NEW: "order:new",
     ORDER_STATUS_UPDATED: "order:status_updated",
+    ORDER_RETURN_UPDATED: "order:return_updated",
     ORDER_CANCELLED: "order:cancelled",
 
     PRESCRIPTION_NEW: "prescription:new",

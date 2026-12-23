@@ -1,5 +1,6 @@
 import { Schema } from "mongoose";
 import bcrypt from "bcryptjs";
+import { accountRoles } from "../utils/staffRoles.js";
 
 const userSchema = new Schema(
     {
@@ -37,10 +38,36 @@ const userSchema = new Schema(
         },
         phoneVerificationAttempts: { type: Number, default: 0, select: false },
         phoneVerificationLastSentAt: { type: Date, select: false },
+        phoneVerificationDestination: { type: String, select: false },
+        registrationDelivery: { type: Schema.Types.Mixed, select: false },
+        verifiedEmail: { type: String, select: false },
+        promotionPreferences: {
+            email: { type: Boolean, default: false },
+            sms: { type: Boolean, default: false },
+        },
+        emailVerification: {
+            type: new Schema({ email: String, hash: String, sentAt: Date, expiresAt: Date, attempts: Number, sessionVersion: Number }, { _id: false }),
+            select: false,
+        },
+        verifiedRecoveryPhone: { type: String, index: true, sparse: true, select: false },
+        passwordRecovery: {
+            type: new Schema({
+                id: { type: String, index: true, sparse: true },
+                channel: String,
+                destination: String,
+                issuedAt: Date,
+                expiresAt: Date,
+                attempts: Number,
+                sessionVersion: Number,
+                otpHash: String,
+                grantHash: String,
+            }, { _id: false }),
+            select: false,
+        },
         sessionVersion: { type: Number, default: 0 },
         role: {
             type: String,
-            enum: ["user", "admin"],
+            enum: accountRoles,
             default: "user",
         },
         avatar: {
@@ -88,6 +115,12 @@ const hideAuthenticationFields = (_document, value) => {
     delete value.phoneVerificationExpires;
     delete value.phoneVerificationAttempts;
     delete value.phoneVerificationLastSentAt;
+    delete value.phoneVerificationDestination;
+    delete value.registrationDelivery;
+    delete value.verifiedEmail;
+    delete value.emailVerification;
+    delete value.verifiedRecoveryPhone;
+    delete value.passwordRecovery;
     delete value.sessionVersion;
     return value;
 };

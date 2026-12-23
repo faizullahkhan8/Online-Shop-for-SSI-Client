@@ -1,11 +1,13 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import apiClient from "../apiClient.js";
+import { useSelector } from "react-redux";
 
-export const useGetUnreadPrescriptionsCount = () => {
+export const useGetUnreadPrescriptionsCount = (enabled = true) => {
     const queryClient = useQueryClient();
 
     const { data, isLoading: loading, error } = useQuery({
         queryKey: ["unread-prescriptions-count"],
+        enabled,
         queryFn: async () => {
             const res = await apiClient.get("/prescriptions/unread-count");
             return res.data;
@@ -91,62 +93,22 @@ export const useUploadPrescription = () => {
     return { uploadPrescription, loading: mutation.isPending };
 };
 
-export const useGetAllPrescriptions = (page = 1) => {
-    const queryClient = useQueryClient();
-
-    const { data, isLoading: loading, error } = useQuery({
-        queryKey: ["prescriptions", "all", page],
-        queryFn: async () => {
-            const response = await apiClient.get("/prescriptions", { params: { view: "summary", page } });
-            return response.data;
-        }
+export const useGetAllPrescriptions = ({ page = 1, status } = {}) => {
+    const { data, isLoading: loading, error, refetch } = useQuery({
+        queryKey: ["prescriptions", "all", page, status],
+        queryFn: async ({ signal }) => (await apiClient.get("/prescriptions", { params: { page, status }, signal })).data,
     });
-
-    const getAllPrescriptions = async () => {
-        try {
-            return await queryClient.fetchQuery({
-                queryKey: ["prescriptions", "all", page],
-                queryFn: async () => {
-                    const response = await apiClient.get("/prescriptions", { params: { view: "summary", page } });
-                    return response.data;
-                }
-            });
-        } catch (error) {
-            console.error("Error fetching all prescriptions:", error);
-            throw error;
-        }
-    };
-
-    return { getAllPrescriptions, loading, data, error };
+    return { data, loading, error, refetch };
 };
 
-export const useGetUserPrescriptions = (page = 1) => {
-    const queryClient = useQueryClient();
-
-    const { data, isLoading: loading, error } = useQuery({
-        queryKey: ["prescriptions", "my", page],
-        queryFn: async () => {
-            const response = await apiClient.get("/prescriptions/my", { params: { view: "summary", page } });
-            return response.data;
-        }
+export const useGetUserPrescriptions = ({ page = 1 } = {}) => {
+    const userId = useSelector(state => state.auth.user?._id);
+    const { data, isLoading: loading, error, refetch } = useQuery({
+        queryKey: ["prescriptions", "my", userId, page],
+        enabled: Boolean(userId),
+        queryFn: async ({ signal }) => (await apiClient.get("/prescriptions/my", { params: { page }, signal })).data,
     });
-
-    const getUserPrescriptions = async () => {
-        try {
-            return await queryClient.fetchQuery({
-                queryKey: ["prescriptions", "my", page],
-                queryFn: async () => {
-                    const response = await apiClient.get("/prescriptions/my", { params: { view: "summary", page } });
-                    return response.data;
-                }
-            });
-        } catch (error) {
-            console.error("Error fetching user prescriptions:", error);
-            throw error;
-        }
-    };
-
-    return { getUserPrescriptions, loading, data, error };
+    return { data, loading, error, refetch };
 };
 
 export const useUpdatePrescriptionStatus = () => {
@@ -157,9 +119,7 @@ export const useUpdatePrescriptionStatus = () => {
             const response = await apiClient.put(`/prescriptions/${id}/status`, { status, ...options });
             return response.data;
         },
-        onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: ["prescriptions"] });
-        },
+        onSuccess: () => queryClient.invalidateQueries({ queryKey: ["prescriptions"] }),
         onError: (error) => {
             console.error("Error updating prescription status:", error);
         }
@@ -184,9 +144,7 @@ export const useDeletePrescription = () => {
             const response = await apiClient.delete(`/prescriptions/${id}`);
             return response.data;
         },
-        onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: ["prescriptions"] });
-        },
+        onSuccess: () => queryClient.invalidateQueries({ queryKey: ["prescriptions"] }),
         onError: (error) => {
             console.error("Error deleting prescription:", error);
         }
@@ -240,3 +198,11 @@ export async function fetchCheckoutPrescriptionImage(id, signal) {
     const response = await apiClient.get(`/prescriptions/${id}/checkout-image`, { responseType: "blob", signal });
     return response.data;
 }
+
+export const viewPrescriptionDocument = async id =>
+    (await apiClient.get(`/prescriptions/${id}/document`, { responseType: "blob" })).data;
+
+export const uploadCheckoutPrescription = async (formData, onUploadProgress) =>
+    (await apiClient.post("/prescriptions/checkout", formData, {
+        headers: { "Content-Type": "multipart/form-data" }, onUploadProgress,
+    })).data;

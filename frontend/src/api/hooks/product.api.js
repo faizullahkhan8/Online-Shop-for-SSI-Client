@@ -45,7 +45,9 @@ export const useGetAllProducts = (defaultParams = null) => {
     const { data, isLoading: loading, error } = useQuery({
         queryKey: ["products", defaultParams],
         queryFn: async () => {
-            const response = await apiClient.get(defaultParams?.archived ? "/products/archived" : PRODUCT_ROUTES.GET_ALL, { params: defaultParams || {} });
+            const endpoint = defaultParams?.reviewPrescriptions ? "/products/admin/prescription-review"
+                : defaultParams?.archived ? "/products/archived" : PRODUCT_ROUTES.GET_ALL;
+            const response = await apiClient.get(endpoint, { params: defaultParams || {} });
             if (response.data?.products && Array.isArray(response.data.products)) {
                 response.data.products = response.data.products.map(p => ({ ...p, id: p._id }));
             }
@@ -89,7 +91,7 @@ export const useUpdateProduct = () => {
             return response.data;
         },
         onSuccess: (data, variables) => {
-            if (data) {
+            if (data?.success) {
                 toast.success("Product updated successfully");
                 if (data.product && variables?.id) {
                     queryClient.setQueryData(["products", variables.id], {
@@ -100,22 +102,9 @@ export const useUpdateProduct = () => {
                 queryClient.invalidateQueries({ queryKey: ["products"] });
             }
         },
-        onError: (error) => {
-            const ErrorMessage = error.response?.data?.message || "Something went wrong";
-            toast.error(ErrorMessage);
-            console.log("Error in update Product", error);
-        }
     });
 
-    const updateProduct = async ({ product, id }) => {
-        try {
-            return await mutation.mutateAsync({ product, id });
-        } catch {
-            return undefined;
-        }
-    };
-
-    return { updateProduct, loading: mutation.isPending };
+    return { updateProduct: mutation.mutateAsync, loading: mutation.isPending };
 };
 
 export const useDeleteProduct = () => {

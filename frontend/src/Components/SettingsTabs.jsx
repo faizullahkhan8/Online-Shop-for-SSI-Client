@@ -1,11 +1,14 @@
 import { createElement } from "react";
-import { Receipt, Truck, CreditCard, MessageSquare } from "lucide-react";
+import { Receipt, Truck, CreditCard, MessageSquare, Mail, Bell, FileText } from "lucide-react";
 
 const tabs = [
     { id: "tax", label: "Tax", icon: Receipt },
     { id: "shipping", label: "Shipping", icon: Truck },
     { id: "payments", label: "Payments", icon: CreditCard },
     { id: "sms", label: "SMS", icon: MessageSquare },
+    { id: "email", label: "Email", icon: Mail },
+    { id: "templates", label: "Templates", icon: FileText },
+    { id: "notifications", label: "Notifications", icon: Bell },
 ];
 
 export function SettingsTabs({ active, onChange, id }) {
@@ -20,7 +23,7 @@ export function SettingsTabs({ active, onChange, id }) {
         onChange(tabs[next].id);
         event.currentTarget.parentElement.querySelectorAll('[role="tab"]')[next].focus({ preventScroll: true });
     };
-    return <div role="tablist" aria-label="Settings sections" className="grid grid-cols-2 gap-2 rounded-2xl border border-gray-200 bg-gray-50 p-2 sm:grid-cols-4">
+    return <div role="tablist" aria-label="Settings sections" className="grid grid-cols-2 gap-2 rounded-2xl border border-gray-200 bg-gray-50 p-2 sm:grid-cols-3 xl:grid-cols-7">
         {tabs.map(({ id: key, label, icon: Icon }, index) => <button key={key} type="button" role="tab"
             id={`${id}-tab-${key}`} aria-controls={`${id}-panel-${key}`} aria-selected={active === key} tabIndex={active === key ? 0 : -1}
             onClick={() => onChange(key)} onKeyDown={event => handleKeyDown(event, index)}

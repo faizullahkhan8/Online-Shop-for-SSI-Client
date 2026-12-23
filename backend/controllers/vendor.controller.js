@@ -150,7 +150,7 @@ export const uploadVendorImage = async (req, res, next) => {
         const uploadResponse = await imagekit.files.upload({
             file: req.file.buffer.toString("base64"),
             fileName: req.file.originalname,
-            folder: "/vendors",
+            folder: "/zadapharmacy/vendors",
         });
         res.status(200).json({ success: true, url: uploadResponse.url, fileId: uploadResponse.fileId });
     } catch (error) {

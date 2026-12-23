@@ -13,7 +13,7 @@ export const useRegisterUser = () => {
         },
         onSuccess: (data) => {
             if (data) {
-                if (data.smsSent) toast.success(data.message);
+                if (data.sent ?? data.smsSent) toast.success(data.message);
                 else toast.warn(data.message);
                 queryClient.invalidateQueries({ queryKey: ["users"] });
             }
@@ -21,7 +21,6 @@ export const useRegisterUser = () => {
         onError: (error) => {
             const ErrorMessage = error.response?.data?.message || "Something went wrong";
             toast.error(ErrorMessage);
-            console.log("Error in Register User", error);
         }
     });
 
@@ -52,7 +51,6 @@ export const useLoginUser = () => {
         onError: (error) => {
             const ErrorMessage = error.response?.data?.message || "Something went wrong";
             toast.error(ErrorMessage);
-            console.log("Error in Login User", error);
         }
     });
 
@@ -75,14 +73,13 @@ export const useVerifyPhone = () => {
         },
         onSuccess: (data) => {
             if (data) {
-                toast.success("Phone verified and logged in successfully");
+                toast.success(data.message || "Account verified and logged in successfully");
                 queryClient.invalidateQueries();
             }
         },
         onError: (error) => {
             const ErrorMessage = error.response?.data?.message || "Invalid OTP";
             toast.error(ErrorMessage);
-            console.log("Error in Verify Phone", error);
         }
     });
 
@@ -104,13 +101,13 @@ export const useResendOTP = () => {
         },
         onSuccess: (data) => {
             if (data) {
-                toast.success("OTP resent successfully");
+                if (data.sent ?? data.smsSent) toast.success(data.message);
+                else toast.warn(data.message);
             }
         },
         onError: (error) => {
             const ErrorMessage = error.response?.data?.message || "Failed to resend OTP";
             toast.error(ErrorMessage);
-            console.log("Error in Resend OTP", error);
         }
     });
 
@@ -286,16 +283,22 @@ export const useGetWishlist = () => {
     return { getWishlist, loading, data, error };
 };
 
+const wishlistWritePending = (client, productId) => client.isMutating({
+    mutationKey: ["wishlist", "write"], exact: true,
+    predicate: mutation => String(mutation.state.variables) === String(productId),
+}) > 0;
+
 export const useAddToWishlist = () => {
     const queryClient = useQueryClient();
     const mutation = useMutation({
+        mutationKey: ["wishlist", "write"],
         mutationFn: async (productId) => {
             const response = await apiClient.post(WISHLIST_ROUTES.ADD, { productId });
             return response.data;
         },
         onSuccess: (data) => {
             if (data) {
-                queryClient.invalidateQueries({ queryKey: ["wishlist"] });
+                return queryClient.invalidateQueries({ queryKey: ["wishlist"] });
             }
         },
         onError: (error) => {
@@ -306,6 +309,7 @@ export const useAddToWishlist = () => {
     });
 
     const addToWishlist = async (productId) => {
+        if (wishlistWritePending(queryClient, productId)) return;
         try {
             return await mutation.mutateAsync(productId);
         } catch {
@@ -319,13 +323,14 @@ export const useAddToWishlist = () => {
 export const useRemoveFromWishlist = () => {
     const queryClient = useQueryClient();
     const mutation = useMutation({
+        mutationKey: ["wishlist", "write"],
         mutationFn: async (productId) => {
             const response = await apiClient.delete(`${WISHLIST_ROUTES.REMOVE}/${productId}`);
             return response.data;
         },
         onSuccess: (data) => {
             if (data) {
-                queryClient.invalidateQueries({ queryKey: ["wishlist"] });
+                return queryClient.invalidateQueries({ queryKey: ["wishlist"] });
             }
         },
         onError: (error) => {
@@ -336,6 +341,7 @@ export const useRemoveFromWishlist = () => {
     });
 
     const removeFromWishlist = async (productId) => {
+        if (wishlistWritePending(queryClient, productId)) return;
         try {
             return await mutation.mutateAsync(productId);
         } catch {

@@ -1124,6 +1124,7 @@ const EditForm = ({ section, onChange, onSingleMidBannerImageChange, onSingleMid
                                         else if (newPlatform === "Twitter") defaultColor = "hover:bg-[#1DA1F2]";
                                         else if (newPlatform === "Youtube") defaultColor = "hover:bg-[#FF0000]";
                                         else if (newPlatform === "Linkedin") defaultColor = "hover:bg-[#0A66C2]";
+                                        else if (newPlatform === "TikTok") defaultColor = "hover:bg-black";
                                         set("socialLinks", cfg.socialLinks.map((l, idx) => idx === i ? { ...l, platform: newPlatform, color: defaultColor } : l));
                                     }}
                                     className="w-1/3 text-xs p-2 border border-gray-200 rounded-lg outline-none focus:border-primary bg-white"
@@ -1134,6 +1135,7 @@ const EditForm = ({ section, onChange, onSingleMidBannerImageChange, onSingleMid
                                     <option value="Twitter">Twitter / X</option>
                                     <option value="Youtube">Youtube</option>
                                     <option value="Linkedin">LinkedIn</option>
+                                    <option value="TikTok">TikTok</option>
                                 </select>
                                 <input type="text" placeholder="URL" value={link.url} onChange={e => set("socialLinks", cfg.socialLinks.map((l, idx) => idx === i ? { ...l, url: e.target.value } : l))} className="w-1/3 text-xs p-2 border border-gray-200 rounded-lg outline-none focus:border-primary bg-white" />
                                 <input type="text" placeholder="Color Class (e.g. hover:bg-[#1877F2])" value={link.color} onChange={e => set("socialLinks", cfg.socialLinks.map((l, idx) => idx === i ? { ...l, color: e.target.value } : l))} className="w-1/3 text-xs p-2 border border-gray-200 rounded-lg outline-none focus:border-primary bg-white" />

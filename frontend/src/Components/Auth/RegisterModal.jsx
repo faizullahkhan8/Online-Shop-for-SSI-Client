@@ -1,9 +1,8 @@
 import { useAddressLookup } from "../../hooks/useAddressLookup.js";
-import { addressFields } from "../../utils/location.js";
-import { FormField, FieldLabel, FieldControl } from "../../UI/FormField";
+import { addressFields, validPosition } from "../../utils/location.js";
 import { createPortal } from "react-dom";
 import { useDialog } from "../../hooks/useDialog";
-import { useState, useRef } from "react";
+import { useEffect, useId, useState, useRef } from "react";
 import { X, User, Phone, Mail, MapPin, Loader2, ChevronRight, CheckCircle2, ShieldCheck } from "lucide-react";
 import { useDispatch } from "react-redux";
 import { loginSuccess } from "../../store/slices/authSlice.js";
@@ -12,8 +11,20 @@ import { toast } from "react-toastify";
 import LocationPicker from "../LocationPicker.jsx";
 import PasswordField from "./PasswordField.jsx";
 
-const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, initialUserId }) => {
+const deliveryFields = [
+    { key: "street", label: "Street Address", hint: "123 Main Street", autoComplete: "address-line1", required: true },
+    { key: "addressLine2", label: "Apartment, Suite, Unit, etc.", hint: "Apartment 4B", autoComplete: "address-line2" },
+    { key: "city", label: "City", hint: "Islamabad", autoComplete: "address-level2", required: true },
+    { key: "state", label: "State / Province / Region", hint: "Punjab", autoComplete: "address-level1", required: true },
+    { key: "postalCode", label: "Postal Code / ZIP Code", hint: "44000", autoComplete: "postal-code", required: true },
+];
+
+const otpDigits = value => value.replace(/\D/g, "").slice(0, 6);
+
+const RegisterModal = ({ isOpen, onClose, onSuccess, onSwitchToLogin, initialUserId, initialChannel }) => {
     const panelRef = useRef(null);
+    const headingRef = useRef(null);
+    const id = useId();
     useDialog(isOpen, onClose, panelRef);
     const dispatch = useDispatch();
     const { registerUser, loading: registering } = useRegisterUser();
@@ -21,6 +32,8 @@ const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, initialUserId }) => {
     // Steps: 1 = Details, 2 = OTP, 3 = Address
     const [step, setStep] = useState(initialUserId ? 2 : 1);
     const [deliveryMessage, setDeliveryMessage] = useState("");
+    const [verificationChannel, setVerificationChannel] = useState(initialChannel || "sms");
+    const [emailError, setEmailError] = useState("");
 
     // Form State
     const [name, setName] = useState("");
@@ -28,16 +41,32 @@ const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, initialUserId }) => {
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
     const [confirmPassword, setConfirmPassword] = useState("");
-    const [otp, setOtp] = useState(["", "", "", "", "", ""]); // 6 digits for OTP
+    const [otp, setOtp] = useState("");
     const [userId, setUserId] = useState(initialUserId || null);
     
     // Address State
-    const [addressText, setAddressText] = useState("");
     const [mapPosition, setMapPosition] = useState(null);
     const [registrationAddress, setRegistrationAddress] = useState({});
+    const editedAddress = useRef(new Set());
     const { updateUser, loading: savingAddress } = useUpdateUser();
-    const isFetchingAddress = useAddressLookup({ position: mapPosition, text: addressText, onPosition: setMapPosition,
-        onAddress: data => { setAddressText(data.display_name); setRegistrationAddress(addressFields(data)); } });
+    const isFetchingAddress = useAddressLookup({
+        position: mapPosition,
+        onAddress: data => {
+            const detected = addressFields(data, { streetOnly: true });
+            const edits = editedAddress.current;
+            setRegistrationAddress(previous => {
+                const autofill = Object.entries(detected).filter(([key]) => !edits.has(key));
+                return { ...previous, ...Object.fromEntries(autofill) };
+            });
+        },
+    });
+
+    useEffect(() => {
+        if (isOpen && step > 1) {
+            panelRef.current.scrollTop = 0;
+            headingRef.current.focus({ preventScroll: true });
+        }
+    }, [isOpen, step]);
 
     const { verifyPhone, loading: verifying } = useVerifyPhone();
     const { resendOTP, loading: resending } = useResendOTP();
@@ -45,7 +74,11 @@ const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, initialUserId }) => {
 
     const handleSendOTP = async (e) => {
         e.preventDefault();
-        if (!name || !phone || !password || !confirmPassword) {
+        if (!email.trim() || email.trim().toLowerCase().endsWith("@user.medicare.com")) {
+            setEmailError("Enter your own email address.");
+            return;
+        }
+        if (!name.trim() || !phone.trim() || !password || !confirmPassword) {
             toast.error("All fields are required.");
             return;
         }
@@ -55,17 +88,16 @@ const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, initialUserId }) => {
             return;
         }
         
-        const finalEmail = email || `${phone.replace(/\D/g, "")}@user.medicare.com`;
-
         const response = await registerUser({
             name,
-            email: finalEmail,
+            email: email.trim(),
             password,
             phone,
         });
 
         if (response?.success && response.userId) {
             setUserId(response.userId);
+            setVerificationChannel(response.channel ?? "sms");
             setDeliveryMessage(response.message);
             setStep(2);
         }
@@ -74,18 +106,21 @@ const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, initialUserId }) => {
     const handleResendOTP = async () => {
         if (!userId) return;
         const response = await resendOTP({ userId });
-        setDeliveryMessage(response?.smsSent ? "A new code was sent to your phone." : "The SMS could not be sent. Please try again later.");
+        if (response?.channel) setVerificationChannel(response.channel);
+        if (response?.message) {
+            setDeliveryMessage(response.message);
+            if (response.success) setOtp("");
+        }
     };
 
     const handleVerifyOTP = async (e) => {
         e.preventDefault();
-        const otpCode = otp.join("");
-        if (otpCode.length < 6) {
+        if (otp.length !== 6) {
             toast.error("Please enter the complete 6-digit OTP.");
             return;
         }
 
-        const response = await verifyPhone({ userId, otp: otpCode });
+        const response = await verifyPhone({ userId, otp });
         
         if (response?.success) {
             dispatch(loginSuccess(response.user));
@@ -93,44 +128,31 @@ const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, initialUserId }) => {
         }
     };
 
-    const handleCompleteRegistration = async () => {
-        if (!addressText.trim()) { toast.error("Please enter your address."); return; }
+    const handleCompleteRegistration = async event => {
+        event.preventDefault();
+        const address = Object.fromEntries(Object.entries(registrationAddress).map(([key, value]) => [key, value.trim()]));
+        const missing = deliveryFields.find(field => field.required && !address[field.key]);
+        if (missing) { toast.error(`Enter your ${missing.label.toLowerCase()}.`); return; }
         const data = new FormData();
-        data.append("data", JSON.stringify({ addresses: [{ ...registrationAddress, street: addressText, ...(mapPosition || {}) }] }));
+        data.append("data", JSON.stringify({ addresses: [{ ...address, ...validPosition(mapPosition) }] }));
         const result = await updateUser({ userId, user: data });
-        if (result?.success) { dispatch(loginSuccess(result.user)); onClose(); }
-    };
-
-    const handleOtpChange = (index, value) => {
-        if (isNaN(value)) return;
-        const newOtp = [...otp];
-        newOtp[index] = value;
-        setOtp(newOtp);
-
-        // Auto-focus next input
-        if (value !== "" && index < 5) {
-            const nextInput = document.getElementById(`otp-${index + 1}`);
-            if (nextInput) nextInput.focus();
-        }
-    };
-
-    const handleOtpKeyDown = (index, e) => {
-        if (e.key === "Backspace" && otp[index] === "" && index > 0) {
-            const prevInput = document.getElementById(`otp-${index - 1}`);
-            if (prevInput) prevInput.focus();
+        if (result?.success) {
+            dispatch(loginSuccess(result.user));
+            onSuccess();
         }
     };
 
     if (!isOpen) return null;
 
     return createPortal(
-        <div className="fixed inset-0 z-[1001] flex items-center justify-center p-4 sm:p-6">
+        <div className={`fixed inset-0 z-[1001] flex justify-center p-4 sm:items-center sm:p-6 ${step === 2 ? "items-start" : "items-center"}`}>
             <div data-dialog-backdrop="" aria-hidden="true" className="absolute inset-0 bg-black/50 backdrop-blur-sm transition-opacity" onClick={onClose} />
             
-            <div ref={panelRef} role="dialog" aria-modal="true" aria-label="Create account" tabIndex={-1} className="max-h-[90dvh] overflow-y-auto relative bg-white rounded-3xl shadow-2xl w-full max-w-md animate-in fade-in zoom-in duration-300">
+            <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} tabIndex={-1}
+                className={`max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain relative bg-white rounded-3xl shadow-2xl w-full animate-in fade-in zoom-in duration-300 motion-reduce:animate-none ${step === 2 ? "max-w-sm" : "max-w-md"}`}>
                 {/* Close Button */}
                 <button 
-                    aria-label="Close create account"
+                    aria-label="Close registration"
                     onClick={onClose}
                     className="absolute top-4 right-4 w-11 h-11 bg-gray-50 hover:bg-gray-100 text-gray-500 rounded-full flex items-center justify-center transition-colors z-10 cursor-pointer"
                 >
@@ -138,16 +160,16 @@ const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, initialUserId }) => {
                 </button>
 
                 {/* Content */}
-                <div className="p-6 md:p-8">
+                <div className={step === 2 ? "p-4 sm:p-6" : "p-5 sm:p-8"}>
                     {/* Header */}
-                    <div className="flex flex-col items-center text-center mb-8">
-                        <div className="w-14 h-14 bg-primary-pale rounded-2xl flex items-center justify-center mb-4">
-                            <ShieldCheck className="text-primary" size={28} />
-                        </div>
-                        <h2 className="text-2xl font-black text-gray-900 tracking-tight">
-                            {step === 1 ? "Create Account" : step === 2 ? "Verify Phone" : "Delivery Address"}
+                    <div className={step === 2 ? "mb-4 space-y-1 pr-12" : "mb-6 flex flex-col items-center text-center"}>
+                        {step !== 2 && <div className="mb-3 flex size-12 items-center justify-center rounded-2xl bg-primary-pale">
+                            <ShieldCheck className="text-primary" size={24} aria-hidden="true" />
+                        </div>}
+                        <h2 id={`${id}-title`} ref={headingRef} tabIndex={-1} className={`${step === 2 ? "text-xl" : "text-2xl"} font-black text-gray-900 tracking-tight focus:outline-none`}>
+                            {step === 1 ? "Create Account" : step === 2 ? (verificationChannel === "email" ? "Verify Email" : "Verify Phone") : "Delivery Address"}
                         </h2>
-                        <p className="text-gray-500 text-sm font-bold mt-2">
+                        <p aria-live={step === 2 ? "polite" : undefined} className="mt-1 text-sm text-gray-600">
                             {step === 1 ? "Join us and start shopping for healthcare essentials." : step === 2 ? (deliveryMessage || "Enter a verification code, or request a new code below.") : "Set your default delivery location."}
                         </p>
                     </div>
@@ -189,19 +211,26 @@ const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, initialUserId }) => {
 
                             <div className="space-y-1.5">
                                 <label htmlFor="registermodal-field-3" className="text-xs font-bold text-gray-500 uppercase tracking-wider flex justify-between">
-                                    Email Address <span className="text-gray-400 font-medium lowercase">(Optional)</span>
+                                    Email Address *
                                 </label>
                                 <div className="relative">
                                     <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
                                     <input id="registermodal-field-3"
                                         type="email"
+                                        required
+                                        autoComplete="email"
+                                        maxLength={254}
+                                        aria-invalid={emailError ? true : undefined}
+                                        aria-describedby={emailError ? `${id}-email-error` : undefined}
+                                        onInvalid={() => setEmailError(email.trim() ? "Enter a valid email address." : "Email address is required.")}
                                         placeholder="name@example.com"
                                         className="w-full h-12 pl-11 pr-4 bg-gray-50 border-2 border-gray-100 rounded-xl text-sm font-bold text-gray-900 placeholder:text-gray-400 focus:outline-none focus:border-primary focus:bg-white transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                                         value={email}
-                                        onChange={(e) => setEmail(e.target.value)}
+                                        onChange={(e) => { setEmail(e.target.value); setEmailError(""); }}
                                         disabled={loading}
                                     />
                                 </div>
+                                {emailError && <p id={`${id}-email-error`} role="alert" className="text-sm text-red-700">{emailError}</p>}
                             </div>
 
                             <PasswordField autoComplete="new-password"
@@ -233,6 +262,7 @@ const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, initialUserId }) => {
                                     <button
                                         type="button"
                                         onClick={onSwitchToLogin}
+                                        disabled={loading}
                                         className="text-primary hover:text-primary-dark transition-colors cursor-pointer"
                                     >
                                         Log in
@@ -244,36 +274,26 @@ const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, initialUserId }) => {
 
                     {/* Step 2: OTP */}
                     {step === 2 && (
-                        <form onSubmit={handleVerifyOTP} className="space-y-6">
-                            <div className="flex justify-center gap-3">
-                                {otp.map((digit, idx) => (
-                                    <input
-                                        key={idx}
-                                        aria-label={`Verification digit ${idx + 1}`}
-                                        id={`otp-${idx}`}
-                                        type="text"
-                                        maxLength={1}
-                                        value={digit}
-                                        onChange={(e) => handleOtpChange(idx, e.target.value)}
-                                        onKeyDown={(e) => handleOtpKeyDown(idx, e)}
-                                        disabled={loading}
-                                        className="w-14 h-14 bg-gray-50 border-2 border-gray-100 rounded-xl text-center text-xl font-black text-gray-900 focus:outline-none focus:border-primary focus:bg-white transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                                    />
-                                ))}
-                            </div>
-                            
-                            <div className="text-center">
-                                <button type="button" onClick={handleResendOTP} disabled={loading} className="text-xs font-bold text-primary hover:text-primary-dark transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
-                                    Resend Code
-                                </button>
-                            </div>
-
+                        <form onSubmit={handleVerifyOTP} className="space-y-3">
+                            <label className="block space-y-1 text-sm font-semibold text-gray-800">
+                                <span>Six-digit code</span>
+                                <input type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" required
+                                    value={otp} readOnly={loading} placeholder="000000"
+                                    onChange={event => setOtp(otpDigits(event.target.value))}
+                                    onPaste={event => {
+                                        if (loading) return;
+                                        event.preventDefault();
+                                        setOtp(otpDigits(event.clipboardData.getData("text")));
+                                    }}
+                                    className="h-11 w-full rounded-xl border border-gray-300 bg-gray-50 px-3 text-center font-mono text-lg font-semibold tracking-[0.35em] text-gray-900 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/25"
+                                />
+                            </label>
                             <button
                                 type="submit"
-                                disabled={loading || otp.join("").length < 6}
+                                disabled={loading || otp.length !== 6}
                                 className="w-full h-12 bg-primary text-white rounded-xl font-black text-sm uppercase tracking-widest shadow-md hover:bg-primary-dark transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                             >
-                                {loading ? (
+                                {verifying ? (
                                     <>
                                         <Loader2 className="animate-spin" size={18} /> Verifying code...
                                     </>
@@ -282,11 +302,16 @@ const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, initialUserId }) => {
                                 )}
                             </button>
                             
-                            <div className="text-center mt-4">
+                            <div className="flex flex-wrap justify-between gap-x-3">
+                                <button type="button" onClick={handleResendOTP} disabled={loading}
+                                    className="min-h-11 text-sm font-semibold text-primary-dark hover:underline disabled:opacity-50">
+                                    {resending ? "Sending…" : "Resend code"}
+                                </button>
                                 <button
                                     type="button"
                                     onClick={onSwitchToLogin}
-                                    className="text-xs font-bold text-gray-400 hover:text-gray-600 transition-colors"
+                                    disabled={loading}
+                                    className="min-h-11 text-sm font-semibold text-gray-600 hover:underline"
                                 >
                                     Return to login
                                 </button>
@@ -296,39 +321,44 @@ const RegisterModal = ({ isOpen, onClose, onSwitchToLogin, initialUserId }) => {
 
                     {/* Step 3: Address */}
                     {step === 3 && (
-                        <div className="space-y-4">
-                            <div className="flex flex-col gap-2">
-                                <label htmlFor="registermodal-field-6" className="text-xs font-bold text-gray-500 uppercase tracking-wider flex justify-between">
-                                    <span>Pin Exact Location</span>
-                                </label>
-                                <div className="rounded-xl overflow-hidden border-2 border-gray-100 shadow-sm h-[180px] relative z-0">
-                                    <LocationPicker position={mapPosition} setPosition={setMapPosition} />
-                                </div>
+                        <form onSubmit={handleCompleteRegistration} className="space-y-4">
+                            <div className="space-y-2">
+                                <p className="flex items-center gap-2 text-sm font-semibold text-gray-800">
+                                    <MapPin size={16} aria-hidden="true" /> Pin your location (optional)
+                                </p>
+                                <LocationPicker position={mapPosition} setPosition={setMapPosition} locateLabel="Locate me" className="h-40 sm:h-48" />
+                                <p role="status" className="text-sm text-gray-600">
+                                    {isFetchingAddress ? "Looking up your address…" : "Use Locate me to fill available details, or enter your address below."}
+                                </p>
                             </div>
 
-                            <FormField id="registermodal-field-6" className="flex flex-col gap-2">
-                                <FieldLabel className="text-xs font-bold text-gray-500 uppercase tracking-wider flex items-center gap-2">
-                                    <MapPin size={14} className="text-primary" /> Delivery Address
-                                    {isFetchingAddress && <Loader2 size={12} className="animate-spin text-primary ml-auto" />}
-                                </FieldLabel>
-                                <FieldControl as="textarea" id="registermodal-field-6"
-                                    value={addressText}
-                                    onChange={(e) => setAddressText(e.target.value)}
-                                    placeholder="Building, Street, Area..."
-                                    className="bg-gray-50 border-2 border-gray-100 rounded-xl p-3.5 text-sm font-bold outline-none focus:border-primary focus:bg-white transition-all w-full resize-none h-20"
-                                />
-                            </FormField>
+                            <div className="grid gap-3 sm:grid-cols-2">
+                                {deliveryFields.map(({ key, label, hint, autoComplete, required }) => (
+                                    <label key={key} className={`block min-w-0 space-y-1 text-sm font-semibold text-gray-800 ${key === "street" || key === "addressLine2" ? "sm:col-span-2" : ""}`}>
+                                        <span>{label} {required ? "*" : <span className="font-normal text-gray-500">(optional)</span>}</span>
+                                        <input name={key} autoComplete={autoComplete} placeholder={hint} required={required}
+                                            value={registrationAddress[key] ?? ""} disabled={savingAddress}
+                                            onChange={event => {
+                                                const value = event.target.value;
+                                                editedAddress.current.add(key);
+                                                setRegistrationAddress(previous => ({ ...previous, [key]: value }));
+                                            }}
+                                            className="h-11 w-full rounded-xl border border-gray-300 bg-gray-50 px-3 text-base text-gray-900 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/25"
+                                        />
+                                    </label>
+                                ))}
+                            </div>
 
                             <button
-                                onClick={handleCompleteRegistration}
-                                disabled={loading || !mapPosition}
+                                type="submit"
+                                disabled={savingAddress}
                                 className="w-full h-12 mt-4 bg-primary text-white rounded-xl font-black text-sm uppercase tracking-widest shadow-md hover:bg-primary-dark transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                             >
                                 {loading ? <Loader2 className="animate-spin" size={18} /> : (
                                     <><CheckCircle2 size={18} /> Complete Setup</>
                                 )}
                             </button>
-                        </div>
+                        </form>
                     )}
 
                 </div>

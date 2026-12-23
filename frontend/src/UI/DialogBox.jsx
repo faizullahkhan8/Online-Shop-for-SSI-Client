@@ -10,6 +10,7 @@ const DeleteDialog = ({
     title = "Delete Item",
     message = "Are you sure you want to delete this? This action cannot be undone.",
     loading = false,
+    pendingLabel = "Working…",
     confirmLabel = "Delete Item",
     tone = "danger",
 }) => {
@@ -67,15 +68,17 @@ const DeleteDialog = ({
                         type="button"
                         onClick={onConfirm}
                         disabled={loading}
+                        aria-busy={loading || undefined}
                         className={`min-h-11 px-4 py-2 text-sm font-semibold text-white rounded-lg transition-colors flex items-center justify-center min-w-[100px] disabled:opacity-50 ${tone === "positive" ? "bg-primary hover:bg-primary-dark" : "bg-red-600 hover:bg-red-700"}`}
                     >
                         {loading ? (
-                            <Loader2 className="animate-spin" size={18} />
+                            <><Loader2 aria-hidden="true" className="mr-2 motion-safe:animate-spin" size={18} />{pendingLabel}</>
                         ) : (
                             confirmLabel
                         )}
                     </button>
                 </div>
+                <p role="status" className="sr-only">{loading ? pendingLabel : ""}</p>
             </div>
         </div>
     , document.body);

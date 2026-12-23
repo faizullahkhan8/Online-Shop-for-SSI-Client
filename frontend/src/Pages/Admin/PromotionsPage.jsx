@@ -1,3 +1,4 @@
+import { usePendingActions } from "../../hooks/usePendingActions";
 import { PageLoading } from "../../Components/UI/PageLoading";
 import { QueryError } from "../../UI/QueryState";
 import { useState, useEffect, useCallback } from "react";
@@ -26,21 +27,25 @@ import { format } from "date-fns";
 const PromotionManager = () => {
     const navigate = useNavigate();
     const { data: promotionsData, loading: fetchLoading, error: queryError } = useGetAllPromotions();
-    const { updatePromotion, loading: updateLoading } = useUpdatePromotion();
-    const { deletePromotion, loading: deleteLoading } = useDeletePromotion();
+    const { updatePromotion } = useUpdatePromotion();
+    const { deletePromotion } = useDeletePromotion();
+    const { pending, run, isLocked } = usePendingActions();
+    const action = pending.promotions;
 
     const promotions = promotionsData?.promotions || [];
 
     const handleStatusToggle = async (promotion) => {
         const newStatus = promotion.status === "ACTIVE" ? "INACTIVE" : "ACTIVE";
-        await updatePromotion(promotion._id, {
-            status: newStatus,
-        });
+        try {
+            await run("promotions", { id: promotion._id, type: "status" }, () => updatePromotion(promotion._id, { status: newStatus }));
+        } catch { /* The mutation reports the error. */ }
     };
 
     const handleDelete = async (id) => {
-        if (window.confirm("Are you sure you want to delete this promotion?")) {
-            await deletePromotion(id);
+        if (!isLocked("promotions") && window.confirm("Are you sure you want to delete this promotion?")) {
+            try {
+                await run("promotions", { id, type: "delete" }, () => deletePromotion(id));
+            } catch { /* The mutation reports the error. */ }
         }
     };
 
@@ -56,18 +61,10 @@ const PromotionManager = () => {
             newPromotions[index],
         ];
 
-        // Update orders locally
-        newPromotions.forEach((p, i) => (p.order = i));
-
-        // Ideally, sending a bulk update or updating the two swapped items
-        // For simplicity, updating both items with their new order
-        const p1 = newPromotions[index];
-        const p2 = newPromotions[targetIndex];
-
-        await Promise.all([
-            updatePromotion(p1._id, { order: p1.order }),
-            updatePromotion(p2._id, { order: p2.order }),
-        ]);
+        await run("promotions", { id: promotions[index]._id, type: direction }, () => Promise.allSettled([
+            updatePromotion(newPromotions[index]._id, { order: index }),
+            updatePromotion(newPromotions[targetIndex]._id, { order: targetIndex }),
+        ]));
     };
 
     if (fetchLoading && promotions.length === 0) return <PageLoading variant="promotions" />;
@@ -76,6 +73,7 @@ const PromotionManager = () => {
 
     return (
         <div className="space-y-6">
+            <p role="status" className="sr-only">{action && ({ status: "Updating promotion…", delete: "Deleting promotion…", up: "Moving promotion up…", down: "Moving promotion down…" }[action.type])}</p>
             {/* Header */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white border-2 border-transparent shadow-sm rounded-2xl p-6">
                 <div className="flex items-center gap-3">
@@ -135,11 +133,13 @@ const PromotionManager = () => {
                                 {/* Drag Handles / Order */}
                                 <div className="flex flex-col gap-1 items-center justify-center mr-2">
                                     <button
-                                        disabled={index === 0 || updateLoading}
+                                        disabled={index === 0 || Boolean(action)}
+                                        aria-label="Move promotion up"
+                                        aria-busy={action?.id === promo._id && action.type === "up"}
                                         onClick={() => handleMove(index, "up")}
                                         className="w-6 h-6 rounded bg-white border border-gray-300 flex items-center justify-center text-gray-400 hover:text-primary hover:border-primary disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
                                     >
-                                        <ArrowUp size={12} />
+                                        {action?.id === promo._id && action.type === "up" ? <Loader2 size={12} className="motion-safe:animate-spin" /> : <ArrowUp size={12} />}
                                     </button>
                                     <span className="text-xs font-medium text-gray-400">
                                         {index + 1}
@@ -147,14 +147,16 @@ const PromotionManager = () => {
                                     <button
                                         disabled={
                                             index === promotions.length - 1 ||
-                                            updateLoading
+                                            Boolean(action)
                                         }
+                                        aria-label="Move promotion down"
+                                        aria-busy={action?.id === promo._id && action.type === "down"}
                                         onClick={() =>
                                             handleMove(index, "down")
                                         }
                                         className="w-6 h-6 rounded bg-white border border-gray-300 flex items-center justify-center text-gray-400 hover:text-primary hover:border-primary disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
                                     >
-                                        <ArrowDown size={12} />
+                                        {action?.id === promo._id && action.type === "down" ? <Loader2 size={12} className="motion-safe:animate-spin" /> : <ArrowDown size={12} />}
                                     </button>
                                 </div>
 
@@ -229,13 +231,14 @@ const PromotionManager = () => {
                                             onClick={() =>
                                                 handleStatusToggle(promo)
                                             }
-                                            disabled={updateLoading}
+                                            disabled={Boolean(action)}
+                                            aria-busy={action?.id === promo._id && action.type === "status"}
                                             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors ${promo.status === "ACTIVE"
                                                 ? "bg-white border-gray-200 text-gray-600 hover:border-gray-300"
                                                 : "bg-green-50 border-green-200 text-green-700 hover:bg-green-100"
                                                 }`}
                                         >
-                                            {promo.status === "ACTIVE" ? (
+                                            {action?.id === promo._id && action.type === "status" ? "Updating…" : promo.status === "ACTIVE" ? (
                                                 <>
                                                     <ToggleRight size={14} />
                                                     Deactivate
@@ -251,13 +254,15 @@ const PromotionManager = () => {
 
                                     <button
                                         onClick={() => handleDelete(promo._id)}
-                                        disabled={deleteLoading}
+                                        disabled={Boolean(action)}
+                                        aria-label="Delete promotion"
+                                        aria-busy={action?.id === promo._id && action.type === "delete"}
                                         className="w-8 h-8 rounded-lg bg-white border border-gray-200 flex items-center justify-center text-gray-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50 transition-colors"
                                     >
-                                        {deleteLoading ? (
+                                        {action?.id === promo._id && action.type === "delete" ? (
                                             <Loader2
                                                 size={14}
-                                                className="animate-spin"
+                                                className="motion-safe:animate-spin"
                                             />
                                         ) : (
                                             <Trash2 size={14} />

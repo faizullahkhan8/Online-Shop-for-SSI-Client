@@ -1,4 +1,6 @@
 import { productPath } from "../utils/productPath";
+import { Loader2 } from "lucide-react";
+import { usePendingActions } from "../hooks/usePendingActions";
 import { memo, useCallback, useMemo } from "react";
 import {
     Heart,
@@ -12,12 +14,13 @@ import { useDispatch } from "react-redux";
 import { addToCart } from "../store/slices/cartSlice";
 import { useGetWishlist, useAddToWishlist, useRemoveFromWishlist } from "../api/hooks/user.api";
 import { toast } from "react-toastify";
-import { getImageUrl, handleImageError } from "../utils/imageHelper";
+import { getSizedImage, handleImageError } from "../utils/imageHelper";
 
 const ProductListItem = ({ product }) => {
     const dispatch = useDispatch();
     const navigate = useNavigate();
     const { data } = useGetWishlist();
+    const { pending, run } = usePendingActions();
     const { addToWishlist } = useAddToWishlist();
     const { removeFromWishlist } = useRemoveFromWishlist();
 
@@ -36,18 +39,13 @@ const ProductListItem = ({ product }) => {
         e.preventDefault();
         e.stopPropagation();
         if (!productId) return;
-        try {
-            if (isInWishlist) {
-                await removeFromWishlist(productId);
-                toast.info("Removed from wishlist");
-            } else {
-                await addToWishlist(productId);
-                toast.success("Added to wishlist");
-            }
-        } catch {
-            // Error is handled by mutation
-        }
-    }, [productId, isInWishlist, addToWishlist, removeFromWishlist]);
+        await run(productId, "Saving wishlist…", async () => {
+            const result = await (isInWishlist ? removeFromWishlist(productId) : addToWishlist(productId));
+            if (!result?.success) return;
+            if (isInWishlist) toast.info("Removed from wishlist");
+            else toast.success("Added to wishlist");
+        });
+    }, [productId, isInWishlist, addToWishlist, removeFromWishlist, run]);
 
     const stock = Number(product?.stock) || 0;
     const isOutOfStock = !(product?.inStock ?? (stock > 0));
@@ -75,22 +73,25 @@ const ProductListItem = ({ product }) => {
     const hasRating = Number(product?.reviewCount) > 0 && ratingVal > 0;
     const roundedRating = Math.min(5, Math.max(0, Math.round(ratingVal)));
 
-    const imageSrc = getImageUrl(product?.image);
+    const image = getSizedImage(product?.image, "product", [240, 360, 540], "180px");
 
     return (
         <div className="group bg-white border border-gray-200/90 rounded-2xl p-4 flex flex-col md:flex-row gap-5 hover:border-primary/50 hover:shadow-md transition-all relative">
             <div className="w-full md:w-48 h-48 bg-primary-pale rounded-xl flex-shrink-0 flex items-center justify-center relative p-3 overflow-hidden border border-gray-100/90">
                 <Link to={productPath(product)} className="w-full h-full flex items-center justify-center">
                     <img
-                        src={imageSrc}
+                        {...image}
                         alt={product?.name || "Product"}
                         loading="lazy"
+                        decoding="async"
                         onError={(e) => handleImageError(e, "product")}
                         className="max-h-full max-w-full object-contain group-hover:scale-105 transition-transform duration-300"
                     />
                 </Link>
                 <button
                     type="button"
+                    disabled={Boolean(pending[productId])}
+                    aria-busy={Boolean(pending[productId])}
                     onClick={handleWishlist}
                     aria-label={isInWishlist ? "Remove from wishlist" : "Add to wishlist"}
                     className={`absolute top-2.5 right-2.5 w-11 h-11 rounded-full flex items-center justify-center transition-all duration-200 cursor-pointer ${
@@ -99,11 +100,14 @@ const ProductListItem = ({ product }) => {
                             : "bg-white/90 text-gray-400 hover:text-rose-500 hover:bg-white shadow-2xs border border-gray-200"
                     }`}
                 >
-                    <Heart
+                    {pending[productId]
+                        ? <Loader2 size={16} aria-hidden="true" className="motion-safe:animate-spin" />
+                        : <Heart
                         size={13}
                         fill={isInWishlist ? "currentColor" : "none"}
-                    />
+                    />}
                 </button>
+                <span role="status" className="sr-only">{pending[productId]}</span>
             </div>
 
             <div className="flex-1 flex flex-col justify-between">

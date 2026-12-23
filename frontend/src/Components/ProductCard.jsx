@@ -1,4 +1,6 @@
 import { productPath } from "../utils/productPath";
+import { Loader2 } from "lucide-react";
+import { usePendingActions } from "../hooks/usePendingActions";
 import { memo, useCallback, useMemo } from "react";
 import { Star, Heart, ShoppingCart, Plus } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
@@ -6,10 +8,11 @@ import { useDispatch } from "react-redux";
 import { addToCart } from "../store/slices/cartSlice";
 import { useGetWishlist, useAddToWishlist, useRemoveFromWishlist } from "../api/hooks/user.api";
 import { toast } from "react-toastify";
-import { getImageUrl, handleImageError } from "../utils/imageHelper";
+import { getSizedImage, handleImageError } from "../utils/imageHelper";
 
 const ProductCard = ({ product }) => {
     const { data } = useGetWishlist();
+    const { pending, run } = usePendingActions();
     const { addToWishlist } = useAddToWishlist();
     const { removeFromWishlist } = useRemoveFromWishlist();
     const dispatch = useDispatch();
@@ -45,18 +48,13 @@ const ProductCard = ({ product }) => {
         e.preventDefault();
         e.stopPropagation();
         if (!productId) return;
-        try {
-            if (isInWishlist) {
-                await removeFromWishlist(productId);
-                toast.info("Removed from wishlist");
-            } else {
-                await addToWishlist(productId);
-                toast.success("Added to wishlist");
-            }
-        } catch {
-            // Error is handled by mutation
-        }
-    }, [productId, isInWishlist, addToWishlist, removeFromWishlist]);
+        await run(productId, "Saving wishlist…", async () => {
+            const result = await (isInWishlist ? removeFromWishlist(productId) : addToWishlist(productId));
+            if (!result?.success) return;
+            if (isInWishlist) toast.info("Removed from wishlist");
+            else toast.success("Added to wishlist");
+        });
+    }, [productId, isInWishlist, addToWishlist, removeFromWishlist, run]);
 
     const variantPrices = (product?.variants || [])
         .filter((variant) => variant.active !== false)
@@ -88,7 +86,7 @@ const ProductCard = ({ product }) => {
     const ratingVal = Number(product?.averageRating || 0);
     const hasRating = Number(product?.reviewCount) > 0 && ratingVal > 0;
 
-    const imageSrc = getImageUrl(product?.image);
+    const image = getSizedImage(product?.image, "product", [240, 360, 480], "(max-width: 639px) 45vw, 240px");
 
     const brandOrCategory = useMemo(() => {
         const vendorName = product?.vendor?.name || (typeof product?.vendor === 'string' ? product?.vendor : null);
@@ -121,23 +119,29 @@ const ProductCard = ({ product }) => {
                 <button
                     aria-label={`${isInWishlist ? "Remove" : "Save"} ${product?.name || "product"} ${isInWishlist ? "from" : "to"} wishlist`}
                     aria-pressed={isInWishlist}
+                    disabled={Boolean(pending[productId])}
+                    aria-busy={Boolean(pending[productId])}
                     onClick={handleWishlist}
                     className="absolute top-3 right-3 z-30 w-11 h-11 rounded-full bg-white/90 backdrop-blur-sm shadow-sm flex items-center justify-center text-gray-400 hover:text-red-500 hover:bg-white transition-all hover:scale-110 active:scale-95 cursor-pointer"
                 >
-                    <Heart
+                    {pending[productId]
+                        ? <Loader2 size={16} aria-hidden="true" className="motion-safe:animate-spin" />
+                        : <Heart
                         size={16}
                         className={isInWishlist ? "text-red-500 fill-red-500" : ""}
-                    />
+                    />}
                 </button>
+                <span role="status" className="sr-only">{pending[productId]}</span>
 
                 <Link
                     to={productPath(product)}
                     className="w-full h-full flex items-center justify-center p-4"
                 >
                     <img
-                        src={imageSrc}
+                        {...image}
                         alt={product?.name || "Product"}
                         loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-contain mix-blend-multiply group-hover:scale-110 transition-transform duration-500"
                         onError={(e) => handleImageError(e, "product")}
                     />

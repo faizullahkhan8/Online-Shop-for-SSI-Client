@@ -16,6 +16,7 @@ export const useAddReview = () => {
             queryClient.invalidateQueries({ queryKey: ["products"] });
             if (variables?.productId) {
                 queryClient.invalidateQueries({ queryKey: ["reviews", variables.productId] });
+                queryClient.invalidateQueries({ queryKey: ["review-eligibility", variables.productId] });
             }
         },
         onError: (error) => {
@@ -36,40 +37,28 @@ export const useAddReview = () => {
     return { addReview, loading: mutation.isPending };
 };
 
-export const useGetProductReviews = (productId) => {
-    const queryClient = useQueryClient();
+export const useReviewEligibility = (productId, userId, open) => useQuery({
+    queryKey: ["review-eligibility", productId, userId],
+    enabled: Boolean(productId && userId && open),
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    queryFn: async ({ signal }) => {
+        const { data } = await apiClient.get(`${REVIEW_ROUTES.GET_BY_PRODUCT}/${productId}/eligibility`, { signal });
+        return data.status;
+    },
+});
 
-    const { data, isLoading: loading, refetch } = useQuery({
-        queryKey: ["reviews", productId],
-        queryFn: async () => {
-            if (!productId) return [];
-            const response = await apiClient.get(`${REVIEW_ROUTES.GET_BY_PRODUCT}/${productId}`);
-            if (response.data && response.data.success) {
-                return response.data.reviews;
-            }
-            return [];
+export const useGetProductReviews = (productId, { page = 1, rating } = {}) => {
+    const { data, isLoading, isPlaceholderData, isError, isFetching, refetch } = useQuery({
+        queryKey: ["reviews", productId, page, rating],
+        queryFn: async ({ signal }) => {
+            const response = await apiClient.get(`${REVIEW_ROUTES.GET_BY_PRODUCT}/${productId}`, { params: { page, rating }, signal });
+            if (response.data?.success && Array.isArray(response.data.reviews)) return response.data;
+            throw new Error("Could not load reviews");
         },
-        enabled: !!productId
+        enabled: Boolean(productId),
+        placeholderData: (previous, query) => query?.queryKey[1] === productId ? previous : undefined,
     });
-
-    const getReviews = async (id) => {
-        try {
-            const response = await queryClient.fetchQuery({
-                queryKey: ["reviews", id],
-                queryFn: async () => {
-                    const res = await apiClient.get(`${REVIEW_ROUTES.GET_BY_PRODUCT}/${id}`);
-                    if (res.data && res.data.success) {
-                        return res.data;
-                    }
-                    return { success: false, reviews: [] };
-                }
-            });
-            return response;
-        } catch (error) {
-            console.log("Error in Get Reviews", error);
-            return { success: false, reviews: [] };
-        }
-    };
-
-    return { getReviews, reviews: data || [], loading };
+    return { reviews: data?.reviews || [], pagination: data?.pagination, summary: data?.summary,
+        loading: isLoading || isPlaceholderData, isError, isFetching, refetch };
 };

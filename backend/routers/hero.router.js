@@ -8,7 +8,7 @@ import {
 import {
     upload,
     handleOptionalBackgroundRemoval,
-    imagekitUpload,
+    imagekitUploadTo,
 } from "../middlewares/multer.middleware.js";
 import { authorize, isAuth } from "../middlewares/auth.middleware.js";
 
@@ -21,7 +21,7 @@ router.post(
     authorize("admin"),
     upload.single("image"),
     handleOptionalBackgroundRemoval,
-    imagekitUpload,
+    imagekitUploadTo("/hero"),
     createHeroSlide,
 );
 router.put(
@@ -30,7 +30,7 @@ router.put(
     authorize("admin"),
     upload.single("image"),
     handleOptionalBackgroundRemoval,
-    imagekitUpload,
+    imagekitUploadTo("/hero"),
     updateHeroSlide,
 );
 router.delete("/:id", isAuth, authorize("admin"), deleteHeroSlide);

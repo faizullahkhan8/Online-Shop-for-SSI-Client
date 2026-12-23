@@ -14,9 +14,13 @@ const CancellationModal = ({
     loading = false,
 }) => {
     const panelRef = useRef(null);
-    useDialog(isOpen, () => { if (!loading) onClose(); }, panelRef);
     const [reason, setReason] = useState("");
     const [error, setError] = useState("");
+    const submitting = useRef(false);
+    const requestClose = () => {
+        if (!loading && !submitting.current) onClose();
+    };
+    useDialog(isOpen, requestClose, panelRef);
 
     useEffect(() => {
         if (isOpen) {
@@ -27,12 +31,22 @@ const CancellationModal = ({
 
     if (!isOpen) return null;
 
-    const handleSubmit = () => {
+    const handleSubmit = async () => {
+        if (loading || submitting.current) return;
         if (!reason.trim()) {
             setError("Please provide a cancellation reason.");
             return;
         }
-        onConfirm(reason);
+        submitting.current = true;
+        setError("");
+        try {
+            const result = await onConfirm(reason.trim());
+            if (!result?.success) setError(result?.message || "Cancellation could not be confirmed. Review the current order before trying again.");
+        } catch (error) {
+            setError(error.response?.data?.message || "Cancellation could not be confirmed. Review the current order before trying again.");
+        } finally {
+            submitting.current = false;
+        }
     };
 
     return createPortal(
@@ -58,7 +72,8 @@ const CancellationModal = ({
 
                     <button
                         aria-label="Close cancellation dialog"
-                        onClick={onClose}
+                        disabled={loading}
+                        onClick={requestClose}
                         className="p-1.5 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition"
                     >
                         <X size={18} />
@@ -73,6 +88,7 @@ const CancellationModal = ({
                         </FieldLabel>
                         <FieldControl as="textarea"
                             value={reason}
+                            disabled={loading}
                             onChange={(e) => {
                                 setReason(e.target.value);
                                 setError("");
@@ -81,7 +97,7 @@ const CancellationModal = ({
                             className="w-full h-24 px-3 py-2.5 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500 resize-none"
                         />
                         {error && (
-                            <p className="text-xs text-red-600">{error}</p>
+                            <p role="alert" className="text-xs text-red-700">{error}</p>
                         )}
                     </FormField>
                 </div>
@@ -90,7 +106,7 @@ const CancellationModal = ({
                 <div className="flex items-center justify-end gap-3 px-5 py-4 border-t border-gray-100">
                     <Button
                         variant="outline"
-                        onClick={onClose}
+                        onClick={requestClose}
                         disabled={loading}
                         className="border-gray-300 text-gray-700"
                     >
@@ -99,12 +115,13 @@ const CancellationModal = ({
 
                     <Button
                         onClick={handleSubmit}
-                        isLoading={loading}
+                        loading={loading}
                         className="bg-red-600 hover:bg-red-700 text-white"
                     >
                         {loading ? "Cancelling…" : "Confirm cancellation"}
                     </Button>
                 </div>
+                <p role="status" className="sr-only">{loading ? "Cancelling…" : ""}</p>
             </div>
         </div>
     , document.body);

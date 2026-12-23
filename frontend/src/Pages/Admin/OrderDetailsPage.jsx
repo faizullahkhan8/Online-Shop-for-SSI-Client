@@ -2,7 +2,7 @@ import { useSelector } from "react-redux";
 import { getImageUrl } from "../../utils/imageHelper";
 import { PageLoading } from "../../Components/UI/PageLoading";
 import { useEffect, useRef, useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { Link, useParams, useNavigate } from "react-router-dom";
 import {
     useGetOrderById,
     useMarkOrderViewed,
@@ -19,13 +19,19 @@ import {
     User,
     MapPin,
     Calendar,
+    History,
+    ChevronDown,
+    RotateCcw,
     Trash2,
     ShieldCheck,
     Truck,
-    Loader2,
     XCircle,
 } from "lucide-react";
 import CancellationModal from "../../Components/CancellationModal.jsx";
+import Button from "../../UI/Button";
+import OrderReturns from "../../Components/OrderReturns";
+import RefundRecordForm from "../../Components/RefundRecordForm";
+import { usePendingActions } from "../../hooks/usePendingActions";
 
 const OrderDetails = () => {
     const { id } = useParams();
@@ -45,17 +51,23 @@ const OrderDetails = () => {
     }, [canMarkViewed, markOrderViewed, orderData, orderId]);
     const order = orderData?.order || null;
 
-    const { cancelOrder, loading: cancelOrderLoading } = useCancelOrder();
+    const { cancelOrder } = useCancelOrder();
     const { updateOrderStatus } = useUpdateOrderStatus();
-    const { updatePaymentStatus, loading: paymentLoading } =
-        useUpdatePaymentStatus();
+    const { updatePaymentStatus } = useUpdatePaymentStatus();
     const { deleteOrder } = useDeleteOrder();
-    const { cancelOrderItem, loading: cancelLoading } = useCancelOrderItem();
+    const { cancelOrderItem } = useCancelOrderItem();
 
-    const { recordRefund, loading: refundLoading } = useRecordRefund();
+    const { recordRefund } = useRecordRefund();
+    const { pending, run } = usePendingActions();
+    const action = pending[orderId];
+    const [actionError, setActionError] = useState(null);
+    const runOrderAction = (label, task, showError = true) => run(orderId, label, async () => {
+        setActionError(null);
+        const result = await task();
+        if (!result?.success && showError) setActionError({ orderId, message: "Update could not be confirmed. Check the current order before trying again." });
+        return result;
+    });
     const [paymentReference, setPaymentReference] = useState("");
-    const [refundReference, setRefundReference] = useState("");
-    const [refundAmount, setRefundAmount] = useState("");
     const [orderCancelModal, setOrderCancelModal] = useState(false);
 
     const [cancelModal, setCancelModal] = useState({
@@ -64,17 +76,17 @@ const OrderDetails = () => {
     });
 
     const handleStatusUpdate = async (newStatus) => {
-        if (!orderId) return;
-        await updateOrderStatus({ orderId, status: newStatus });
+        if (!orderId || newStatus !== nextStatus) return;
+        await runOrderAction("Updating status…", () => updateOrderStatus({ orderId, status: newStatus }));
     };
 
     const handlePaymentVerify = async () => {
         if (!orderId) return;
-        await updatePaymentStatus({ orderId, ispaid: true, reference: paymentReference });
+        await runOrderAction("Verifying payment…", () => updatePaymentStatus({ orderId, ispaid: true, reference: paymentReference }));
     };
 
     const handleDelete = async () => {
-        const res = await deleteOrder(orderId);
+        const res = await runOrderAction("Deleting…", () => deleteOrder(orderId));
         if (res?.success) navigate(-1);
     };
 
@@ -84,26 +96,34 @@ const OrderDetails = () => {
     };
 
     const handleCancelOrder = async (reason) => {
-        await cancelOrder({ orderId, reason });
-        setOrderCancelModal(false);
+        const result = await runOrderAction("Cancelling order…", () => cancelOrder({ orderId, reason }), false);
+        if (result?.success) setOrderCancelModal(false);
+        return result;
     };
 
     const handleCancelItemConfirm = async (reason) => {
-        await cancelOrderItem({
+        const result = await runOrderAction("Cancelling item…", () => cancelOrderItem({
             orderId,
             itemId: cancelModal.itemId,
             reason,
-        });
-        setCancelModal({ isOpen: false, itemId: null });
+        }), false);
+        if (result?.success) setCancelModal({ isOpen: false, itemId: null });
+        return result;
     };
 
 
 
     if (loading) return <PageLoading variant="order" />;
 
-    if (error || !order) {
+    if (!order || error?.response?.status === 404) {
         return <p role="alert" className="p-6 text-red-700">Unable to load this order. Return to the orders list and try again.</p>;
     }
+    const nextStatus = { pending: "shipped", shipped: "delivered" }[order.status];
+    const canVerifyPayment = !order.payment?.ispaid && order.status !== "cancelled";
+    const paymentStatus = order.payment?.ispaid ? "Verified" : order.status === "cancelled" ? "Unpaid" : "Pending";
+    const placedDate = new Date(order.createdAt);
+    const hasPlacedDate = Number.isFinite(placedDate.getTime());
+    const grandTotalText = `${order.currency || "PKR"} ${Number(order.grandTotal ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
     const itemsSubtotal = order.items.reduce((sum, item) => {
         if (item.status === "cancelled") return sum;
@@ -135,7 +155,7 @@ const OrderDetails = () => {
                 isOpen={cancelModal.isOpen}
                 onClose={() => setCancelModal({ isOpen: false, itemId: null })}
                 onConfirm={handleCancelItemConfirm}
-                loading={cancelLoading}
+                loading={action === "Cancelling item…"}
                 title="Cancel Item"
                 description="Are you sure you want to cancel this item? Stock will be restored and the order total will be adjusted."
             />
@@ -144,96 +164,85 @@ const OrderDetails = () => {
                 isOpen={orderCancelModal}
                 onClose={() => setOrderCancelModal(false)}
                 onConfirm={handleCancelOrder}
-                loading={cancelOrderLoading}
+                loading={action === "Cancelling order…"}
                 title="Cancel Order"
                 description="Are you sure you want to cancel the entire order? All non-cancelled items will be cancelled and stock will be restored."
             />
+            <p role="status" className="sr-only">{action}</p>
+            {(actionError?.orderId === orderId || error) && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">
+                {actionError?.message || "Could not refresh the order. Showing the last loaded details."}
+            </p>}
 
-            {/* Header */}
-            <header className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div className="flex items-center gap-4">
-                    <button aria-label="Go back"
-                        onClick={() => navigate(-1)}
-                        className="p-2.5 bg-white border border-gray-200 rounded-lg text-gray-600 hover:text-gray-900 hover:bg-gray-50 transition-colors"
-                    >
-                        <ArrowLeft size={20} />
-                    </button>
-                    <div>
-                        <div className="flex items-center gap-2.5 mb-1">
-                            <h2 className="text-2xl font-display text-gray-900">
-                                Order #{order._id.slice(-8).toUpperCase()}
-                            </h2>
-                            <span
-                                className={`px-2.5 py-1 text-xs font-semibold rounded-md border ${getStatusColor(order.status)}`}
-                            >
-                                {order.status.charAt(0).toUpperCase() +
-                                    order.status.slice(1)}
-                            </span>
-                            <span className="px-2.5 py-1 bg-gray-100 text-gray-700 text-xs font-medium rounded-md border border-gray-200">
-                                {order.payment?.method || "COD"}
+            <header className="space-y-3">
+                <Link to="/admin-dashboard/orders" className="inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm font-semibold text-primary-dark hover:bg-primary-pale focus-visible:outline-2 focus-visible:outline-primary-dark">
+                    <ArrowLeft size={17} aria-hidden="true" /> Back to Orders
+                </Link>
+                <div className="grid min-w-0 gap-4 rounded-2xl border border-gray-200 bg-white p-4 shadow-sm sm:p-6 md:grid-cols-[minmax(0,1fr)_auto] md:items-start">
+                    <div className="min-w-0 space-y-3">
+                        <div>
+                            <h1 className="break-words font-display text-2xl font-semibold text-gray-900 sm:text-3xl">Order #{order._id.slice(-8).toUpperCase()}</h1>
+                            {hasPlacedDate && <p className="mt-1 flex items-center gap-2 text-sm text-gray-600">
+                                <Calendar size={15} className="shrink-0" aria-hidden="true" />
+                                <time dateTime={placedDate.toISOString()}>Placed {placedDate.toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}</time>
+                            </p>}
+                        </div>
+                        <div className="flex flex-wrap gap-2 text-xs font-semibold">
+                            <span className={`rounded-lg border px-2.5 py-1.5 ${getStatusColor(order.status)}`}>Delivery · <span className="capitalize">{order.status}</span></span>
+                            <span className={`rounded-lg border px-2.5 py-1.5 ${order.payment?.ispaid ? "border-green-200 bg-green-50 text-green-800" : "border-amber-200 bg-amber-50 text-amber-900"}`}>
+                                Payment {paymentStatus.toLowerCase()} · {order.payment?.method || "COD"}
                             </span>
                         </div>
-                        <p className="text-sm text-gray-500 flex items-center gap-1.5">
-                            <Calendar size={14} />
-                            {new Date(order.createdAt).toLocaleString("en-US", {
-                                month: "short",
-                                day: "numeric",
-                                year: "numeric",
-                                hour: "2-digit",
-                                minute: "2-digit",
-                            })}
-                        </p>
-                        {order.status === "cancelled" &&
-                            order.cancellationReason && (
-                                <p className="text-sm text-red-600 mt-1">
-                                    Cancellation reason:{" "}
-                                    {order.cancellationReason}
-                                </p>
-                            )}
+                        {order.status === "cancelled" && order.cancellationReason && <p className="break-words text-sm text-red-700">Cancellation reason: {order.cancellationReason}</p>}
                     </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                    {!order.payment?.ispaid && order.status !== "cancelled" && <label className="text-sm">Payment reference (optional)<input value={paymentReference} maxLength={200} onChange={e => setPaymentReference(e.target.value)} className="ml-2 rounded-lg border p-2" /></label>}
-                    {!order.payment?.ispaid && order.status !== "cancelled" && (
-                        <button
-                            onClick={handlePaymentVerify}
-                            disabled={paymentLoading}
-                            className="flex items-center gap-2 px-4 py-2 bg-green-50 text-green-700 rounded-lg text-sm font-medium hover:bg-green-100 transition-colors border border-green-200 disabled:opacity-50"
-                        >
-                            {paymentLoading ? "Verifying..." : "Verify Payment"}
-                        </button>
-                    )}
-
-                    {order.status === "pending" && (
-                        <button
-                            onClick={() => setOrderCancelModal(true)}
-                            className="flex items-center gap-2 px-4 py-2 bg-red-50 text-red-600 rounded-lg text-sm font-medium hover:bg-red-100 transition-colors border border-red-200"
-                        >
-                            <XCircle size={16} />
-                            Cancel Order
-                        </button>
-                    )}
-                    <button
-                        onClick={handleDelete}
-                        className="flex items-center gap-2 px-4 py-2 bg-red-50 text-red-600 rounded-lg text-sm font-medium hover:bg-red-100 transition-colors border border-red-200"
-                    >
-                        <Trash2 size={16} />
-                        Delete
-                    </button>
+                    <div className="border-t border-gray-200 pt-3 md:border-t-0 md:border-l md:pt-0 md:pl-6 md:text-right">
+                        <p className="text-sm font-medium text-gray-600">Grand total</p>
+                        <p className="mt-1 text-xl font-bold tabular-nums text-primary-dark">{grandTotalText}</p>
+                    </div>
                 </div>
             </header>
 
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <section aria-label="Order actions" className="min-w-0 rounded-2xl border border-gray-200 bg-white p-4 sm:p-5">
+                <div className="flex min-w-0 flex-wrap items-start gap-2">
+                    {nextStatus && <Button className="w-full min-w-36 sm:w-auto" disabled={Boolean(action)} loading={action === "Updating status…"}
+                        onClick={() => handleStatusUpdate(nextStatus)}>
+                        {action === "Updating status…" ? "Updating…" : `Mark as ${nextStatus}`}
+                    </Button>}
+                    {order.status === "delivered" && <Link to="#returns" className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-primary-light px-3 text-sm font-semibold text-primary-dark hover:bg-primary-pale focus-visible:outline-2 focus-visible:outline-primary-dark">
+                        <RotateCcw size={16} className="shrink-0" aria-hidden="true" /> Returns and exchanges
+                    </Link>}
+                    <details className="group min-w-0 rounded-xl border border-gray-200" onKeyDown={event => {
+                        if (event.key !== "Escape" || !event.currentTarget.open) return;
+                        event.preventDefault();
+                        event.currentTarget.open = false;
+                        event.currentTarget.querySelector("summary")?.focus();
+                    }}>
+                        <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-xl px-3 text-sm font-semibold text-gray-800 hover:bg-gray-50 focus-visible:outline-2 focus-visible:outline-primary-dark [&::-webkit-details-marker]:hidden">
+                            More actions <ChevronDown size={16} className="group-open:rotate-180" aria-hidden="true" />
+                        </summary>
+                        <div className="flex flex-col gap-1 border-t border-gray-200 p-2">
+                            {order.status === "pending" && <Button variant="ghost" className="justify-start !text-red-700" disabled={Boolean(action)} onClick={() => setOrderCancelModal(true)}>
+                                <XCircle size={16} aria-hidden="true" />
+                                Cancel Order
+                            </Button>}
+                            <Button variant="ghost" className="justify-start !text-red-700" disabled={Boolean(action)} loading={action === "Deleting…"} onClick={handleDelete}>
+                                {action !== "Deleting…" && <Trash2 size={16} aria-hidden="true" />}
+                                {action === "Deleting…" ? "Deleting…" : "Delete"}
+                            </Button>
+                        </div>
+                    </details>
+                </div>
+            </section>
+
+            <div className="grid min-w-0 grid-cols-1 gap-6 lg:grid-cols-3">
                 {/* Main Content */}
-                <div className="lg:col-span-2 space-y-6">
+                <div className="min-w-0 space-y-6 lg:col-span-2">
                     {/* Order Items */}
                     <section className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden">
                         <div className="p-5 border-b border-gray-200 flex items-center justify-between">
-                            <h3 className="text-sm font-semibold text-gray-900 flex items-center gap-2">
+                            <h2 className="text-sm font-semibold text-gray-900 flex items-center gap-2">
                                 <Package size={16} className="text-primary" />
                                 Order Items
-                            </h3>
+                            </h2>
                             <span className="text-sm font-medium text-gray-600">
                                 {order.items.length}{" "}
                                 {order.items.length === 1 ? "item" : "items"}
@@ -241,7 +250,7 @@ const OrderDetails = () => {
                         </div>
 
                         <div role="region" aria-label="OrderDetails table" tabIndex={0} className="overflow-x-auto">
-                            <table className="w-full text-left">
+                            <table className="w-full min-w-[34rem] text-left">
                                 <thead className="bg-gray-50">
                                     <tr>
                                         <th className="px-5 py-3 text-xs font-semibold text-gray-700">
@@ -378,6 +387,7 @@ const OrderDetails = () => {
                                                     order.status ===
                                                         "pending" && (
                                                         <button
+                                                            disabled={Boolean(action)}
                                                             onClick={() =>
                                                                 handleOpenItemCancelModal(
                                                                     item._id,
@@ -395,69 +405,24 @@ const OrderDetails = () => {
                             </table>
                         </div>
 
-                        {/* Order Summary & Status */}
+                        {/* Order totals */}
                         <div className="p-5 bg-gray-50 border-t border-gray-200">
-                            <div className="flex flex-col md:flex-row justify-between gap-6">
-                                {/* Status Update */}
-                                <div className="flex-1">
-                                    <p className="text-xs font-medium text-gray-700 mb-3">
-                                        Update Order Status
-                                    </p>
-                                    <div className="flex flex-wrap gap-2">
-                                        {[order.status, ...({ pending: ["shipped"], shipped: ["delivered"] }[order.status] || [])].map((status) => (
-                                            <button
-                                                disabled={Boolean(
-                                                    order.status ===
-                                                    "cancelled",
-                                                )}
-                                                key={status}
-                                                onClick={() =>
-                                                    handleStatusUpdate(status)
-                                                }
-                                                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
-                                                    order.status === status
-                                                        ? "bg-primary text-white"
-                                                        : "bg-white text-gray-700 border border-gray-300 hover:bg-gray-50"
-                                                }`}
-                                            >
-                                                {status
-                                                    .charAt(0)
-                                                    .toUpperCase() +
-                                                    status.slice(1)}
-                                            </button>
-                                        ))}
-                                    </div>
+                            <div className="space-y-2 sm:ml-auto sm:max-w-xs">
+                                <div className="flex justify-between text-sm text-gray-600">
+                                    <span>Subtotal</span>
+                                    <span className="font-medium">Rs {itemsSubtotal.toLocaleString()}</span>
                                 </div>
-
-                                {/* Order Totals */}
-                                <div className="space-y-2 md:min-w-50 md:border-l md:border-gray-200 md:pl-6">
-                                    <div className="flex justify-between text-sm text-gray-600">
-                                        <span>Subtotal</span>
-                                        <span className="font-medium">
-                                            Rs {itemsSubtotal.toLocaleString()}
-                                        </span>
-                                    </div>
-                                    <div className="flex justify-between text-sm text-gray-600">
-                                        <span>Tax</span>
-                                        <span className="font-medium">
-                                            Rs {taxAmount.toLocaleString()}
-                                        </span>
-                                    </div>
-                                    <div className="flex justify-between text-sm text-gray-600">
-                                        <span>Shipping</span>
-                                        <span className="font-medium">
-                                            Rs {shippingFee.toLocaleString()}
-                                        </span>
-                                    </div>
-                                    <div className="flex justify-between pt-2 border-t border-gray-200">
-                                        <span className="text-sm font-semibold text-gray-900">
-                                            Grand Total
-                                        </span>
-                                        <span className="text-lg font-bold text-primary">
-                                            Rs{" "}
-                                            {order.grandTotal?.toLocaleString()}
-                                        </span>
-                                    </div>
+                                <div className="flex justify-between text-sm text-gray-600">
+                                    <span>Tax</span>
+                                    <span className="font-medium">Rs {taxAmount.toLocaleString()}</span>
+                                </div>
+                                <div className="flex justify-between text-sm text-gray-600">
+                                    <span>Shipping</span>
+                                    <span className="font-medium">Rs {shippingFee.toLocaleString()}</span>
+                                </div>
+                                <div className="flex justify-between gap-3 border-t border-gray-200 pt-2">
+                                    <span className="text-sm font-semibold text-gray-900">Grand Total</span>
+                                    <span className="text-right text-lg font-bold text-primary">{grandTotalText}</span>
                                 </div>
                             </div>
                         </div>
@@ -465,19 +430,19 @@ const OrderDetails = () => {
                 </div>
 
                 {/* Sidebar */}
-                <aside className="space-y-6">
+                <aside className="min-w-0 space-y-6">
                     {/* Customer Info */}
                     <section className="bg-white border border-gray-200 rounded-lg p-5 shadow-sm">
-                        <h3 className="text-sm font-semibold text-gray-900 mb-4 flex items-center gap-2">
+                        <h2 className="text-sm font-semibold text-gray-900 mb-4 flex items-center gap-2">
                             <User size={16} className="text-primary" />
                             Customer
-                        </h3>
-                        <div className="flex items-center gap-3 mb-4">
-                            <div className="w-10 h-10 rounded-lg bg-primary-light flex items-center justify-center text-primary font-semibold text-sm">
+                        </h2>
+                        <div className="flex items-center gap-3">
+                            <div className="size-10 shrink-0 rounded-lg bg-primary-light flex items-center justify-center text-primary font-semibold text-sm">
                                 {order.recipient?.name?.[0]?.toUpperCase() ||
                                     "G"}
                             </div>
-                            <div>
+                            <div className="min-w-0 [overflow-wrap:anywhere]">
                                 <p className="text-sm font-medium text-gray-900">
                                     {order.recipient?.name || "Guest"}
                                 </p>
@@ -491,46 +456,61 @@ const OrderDetails = () => {
                                 )}
                             </div>
                         </div>
-                        <div className="bg-gray-50 rounded-lg p-3 border border-gray-200">
-                            <p className="text-xs font-medium text-gray-700 mb-1 flex items-center gap-1.5">
-                                <ShieldCheck
-                                    size={12}
-                                    className="text-primary"
-                                />
-                                Payment Status
-                            </p>
-                            <p
-                                className={`text-sm font-semibold ${order.payment?.ispaid ? "text-green-600" : "text-amber-600"}`}
-                            >
-                                {order.payment?.ispaid ? "Verified" : "Pending"}
-                            </p>
-                        </div>
                     </section>
 
+                    <section aria-labelledby="order-payment-heading" className="min-w-0 space-y-4 rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
+                        <h2 id="order-payment-heading" className="flex items-center gap-2 text-sm font-semibold text-gray-900">
+                            <ShieldCheck size={16} className="shrink-0 text-primary" aria-hidden="true" /> Payment
+                        </h2>
+                        <dl className="space-y-2 text-sm">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <dt className="text-gray-600">Status</dt>
+                                <dd className={`rounded-lg border px-2 py-1 text-xs font-semibold ${order.payment?.ispaid ? "border-green-200 bg-green-50 text-green-800" : "border-amber-200 bg-amber-50 text-amber-900"}`}>
+                                    {paymentStatus}
+                                </dd>
+                            </div>
+                            <div className="flex flex-wrap justify-between gap-2">
+                                <dt className="text-gray-600">Method</dt>
+                                <dd className="font-medium text-gray-900">{order.payment?.method || "COD"}</dd>
+                            </div>
+                            {order.payment?.reference && <div>
+                                <dt className="text-gray-600">Transaction reference</dt>
+                                <dd className="mt-0.5 font-medium text-gray-900 [overflow-wrap:anywhere]">{order.payment.reference}</dd>
+                            </div>}
+                        </dl>
+                        {canVerifyPayment && <form aria-label="Verify payment" className="grid min-w-0 gap-3 border-t border-gray-200 pt-4" onSubmit={event => {
+                            event.preventDefault();
+                            return handlePaymentVerify();
+                        }}>
+                            <label className="min-w-0 text-sm font-medium text-gray-700">Payment reference <span className="font-normal text-gray-600">(optional)</span>
+                                <input value={paymentReference} disabled={Boolean(action)} maxLength={200} onChange={event => setPaymentReference(event.target.value)} className="mt-1 block min-h-11 w-full rounded-xl border border-gray-300 px-3 text-base focus-visible:outline-2 focus-visible:outline-primary-dark sm:text-sm" />
+                            </label>
+                            <Button type="submit" variant="outline" className="w-full" disabled={Boolean(action)} loading={action === "Verifying payment…"}>
+                                {action !== "Verifying payment…" && <ShieldCheck size={16} aria-hidden="true" />}
+                                {action === "Verifying payment…" ? "Verifying…" : "Verify Payment"}
+                            </Button>
+                        </form>}
+                    </section>
+
+                    {order.status === "delivered" && <OrderReturns key={orderId} orderId={orderId} staff />}
+
                     {(order.refundDue > 0) && (
-                        <section className="bg-white border border-gray-200 rounded-lg p-5 shadow-sm">
-                            <h3 className="text-sm font-semibold">Refund records</h3>
+                        <section id="refund-records" tabIndex={-1} className="scroll-mt-24 bg-white border border-gray-200 rounded-lg p-5 shadow-sm">
+                            <h2 className="text-sm font-semibold">Refund records</h2>
                             <p className="text-sm my-2">Outstanding: Rs. {refundOutstanding.toFixed(2)}</p>
                             {(order.refunds || []).map(refund => <p key={refund._id} className="text-xs mb-2">Rs. {refund.amount.toFixed(2)} — {refund.reference}</p>)}
-                            {refundOutstanding > 0 && <form className="space-y-3" onSubmit={async event => {
-                                event.preventDefault();
-                                const result = await recordRefund({ orderId, amount: Number(refundAmount), reference: refundReference });
-                                if (result?.success) { setRefundAmount(""); setRefundReference(""); }
-                            }}>
-                                <p className="text-xs text-gray-600">Record a refund after completing it through your payment provider. This form does not transfer money.</p>
-                                <label className="block text-sm">Amount (Rs.)<input required type="number" min="0.01" step="0.01" max={refundOutstanding} value={refundAmount} onChange={event => setRefundAmount(event.target.value)} className="block w-full border rounded p-2 mt-1" /></label>
-                                <label className="block text-sm">Transaction reference<input required maxLength={200} value={refundReference} onChange={event => setRefundReference(event.target.value)} className="block w-full border rounded p-2 mt-1" /></label>
-                                <button disabled={refundLoading} className="bg-primary text-white rounded px-3 py-2 text-sm disabled:opacity-50">{refundLoading ? "Recording…" : "Record completed refund"}</button>
-                            </form>}
+                            <RefundRecordForm key={orderId} tracking={orderData.refundTracking} currency={order.currency}
+                                requests={order.returnRequests} items={order.items} busy={Boolean(action)} loading={action === "Recording refund…"}
+                                onRecord={async input => Boolean((await runOrderAction("Recording refund…", () => recordRefund({ orderId, ...input })))?.success)} />
                         </section>
                     )}
 
                     {/* Shipping Info */}
                     <section className="bg-white border border-gray-200 rounded-lg p-5 shadow-sm">
-                        <h3 className="text-sm font-semibold text-gray-900 mb-4 flex items-center gap-2">
+                        <h2 className="text-sm font-semibold text-gray-900 mb-4 flex items-center gap-2">
                             <Truck size={16} className="text-primary" />
                             Shipping
-                        </h3>
+                        </h2>
                         <div className="flex gap-3 mb-4">
                             <div className="mt-0.5">
                                 <MapPin size={16} className="text-gray-400" />
@@ -539,7 +519,7 @@ const OrderDetails = () => {
                                 <p className="text-xs font-medium text-gray-900 mb-1">
                                     Delivery Address
                                 </p>
-                                <p className="text-sm text-gray-600 leading-relaxed">
+                                <p className="text-sm text-gray-600 leading-relaxed [overflow-wrap:anywhere]">
                                     {order.recipient.street}
                                     {order.recipient.addressLine2 &&
                                         `, ${order.recipient.addressLine2}`}
@@ -568,19 +548,27 @@ const OrderDetails = () => {
                                         : "Standard"}
                                 </span>
                             </div>
-                            <div className="flex items-center justify-between bg-gray-50 rounded-lg px-3 py-2 border border-gray-200">
-                                <span className="text-xs font-medium text-gray-600">
-                                    Payment Method
-                                </span>
-                                <span className="text-xs font-semibold text-gray-900">
-                                    {order.payment?.method || "COD"}
-                                </span>
-                            </div>
                         </div>
+                    </section>
+                    <section aria-labelledby="order-history-heading" className="min-w-0 space-y-3 rounded-lg border border-gray-200 bg-white p-5 shadow-sm [overflow-wrap:anywhere]">
+                        <h2 id="order-history-heading" className="flex items-center gap-2 text-sm font-semibold text-gray-900">
+                            <History size={16} className="shrink-0 text-primary" aria-hidden="true" /> Payment and order history
+                        </h2>
+                        {order.originalGrandTotal != null && <p className="text-sm">Original accepted total: {order.currency || "PKR"} {order.originalGrandTotal.toFixed(2)}</p>}
+                        {order.items?.some(item => ["legacy_catalog", "unavailable"].includes(item.snapshotSource)) && <p className="text-sm text-amber-800">Some historical product details were reconstructed from the current catalog; original names are unavailable.</p>}
+                        {order.legacyPaymentProvenanceUnknown && <p className="text-sm text-amber-800">Original payment confirmation details are unavailable for this historical order.</p>}
+                        {order.payment?.reference && <p className="text-sm">
+                            Receipt: {order.payment.reference} · {order.payment.paidAt ? new Date(order.payment.paidAt).toLocaleString() : "Historical payment time unavailable"}
+                        </p>}
+                        {order.history?.length > 0 && <ul className="divide-y divide-gray-100 text-sm text-gray-600">
+                            {order.history.map((event, index) => <li key={event._id || index} className="py-2 first:pt-0 last:pb-0">
+                                {event.action} · {event.at ? new Date(event.at).toLocaleString() : "Unknown time"}
+                                {event.reference ? ` · ${event.reference}` : ""}{event.reason ? ` · ${event.reason}` : ""}
+                            </li>)}
+                        </ul>}
                     </section>
                 </aside>
             </div>
-            <section className="rounded-2xl border bg-white p-5 space-y-3"><h3 className="font-semibold">Payment and order history</h3>{order.originalGrandTotal != null && <p className="text-sm">Original accepted total: {order.currency || "PKR"} {order.originalGrandTotal.toFixed(2)}</p>}{order.items?.some(item => ["legacy_catalog", "unavailable"].includes(item.snapshotSource)) && <p className="text-sm text-amber-800">Some historical product details were reconstructed from the current catalog; original names are unavailable.</p>}{order.legacyPaymentProvenanceUnknown && <p className="text-sm text-amber-800">Original payment confirmation details are unavailable for this historical order.</p>}{order.payment?.reference && <p className="text-sm">Receipt: {order.payment.reference} · {order.payment.paidAt ? new Date(order.payment.paidAt).toLocaleString() : "Historical payment time unavailable"}</p>}{(order.history || []).map((event, index) => <p key={event._id || index} className="text-sm text-gray-600">{event.action} · {event.at ? new Date(event.at).toLocaleString() : "Unknown time"}{event.reference ? ` · ${event.reference}` : ""}{event.reason ? ` · ${event.reason}` : ""}</p>)}</section>
         </div>
     );
 };

@@ -16,10 +16,11 @@ import {
 import CancellationModal from "../Components/CancellationModal.jsx";
 import { useCancelOrder } from "../api/hooks/orders.api.js";
 import { getImageUrl } from "../utils/imageHelper";
+import { ReturnBadge } from "../Components/ReturnProgress";
 
 const OrdersPage = () => {
     const [page, setPage] = useState(1);
-    const { data, loading: loading, error: queryError } = useGetUserOrders({ page });
+    const { data, loading, error: queryError, refetch } = useGetUserOrders({ page });
     const orders = data?.orders || [];
 
     const getStatusStyles = (status) => {
@@ -56,15 +57,16 @@ const OrdersPage = () => {
     const handleConfirmCancel = async (reason) => {
         if (!cancelModal.orderId) return;
 
-        await cancelOrder({
+        const result = await cancelOrder({
             orderId: cancelModal.orderId,
             reason,
         });
 
-        handleCloseCancelModal();
+        if (result?.success) handleCloseCancelModal();
+        return result;
     };
 
-    if (queryError) return <QueryError />;
+    if (queryError && !data) return <QueryError onRetry={refetch} />;
 
     if (loading) return <PageLoading variant="orders" />;
 
@@ -144,8 +146,8 @@ const OrdersPage = () => {
                                         </div>
                                     </div>
 
-                                    <div className="flex flex-row lg:flex-col items-center lg:items-end justify-between w-full lg:w-auto gap-3">
-                                        <div className="flex items-center gap-3">
+                                    <div className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 lg:w-auto lg:flex-col lg:items-end">
+                                        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                                             {order.status === 'pending' && (
                                                 <button
                                                     onClick={() => handleOpenCancelModal(order._id)}
@@ -159,6 +161,7 @@ const OrdersPage = () => {
                                             >
                                                 {order.status}
                                             </span>
+                                            <ReturnBadge summary={order.returnSummary} to={`/order-details/${order._id}#returns`} />
                                         </div>
                                         <div className="text-xl font-black text-gray-900">
                                             Rs {order.totalAmount?.toLocaleString(undefined, { minimumFractionDigits: 2 })}
@@ -202,7 +205,10 @@ const OrdersPage = () => {
                                         </Link>
                                     ))}
                                 </div>
-                                <div className="mt-5 pt-5 border-t border-gray-100 flex justify-end">
+                                <div className="mt-5 flex flex-wrap justify-end gap-4 border-t border-gray-100 pt-5">
+                                    {order.status === "delivered" && <Link to={`/order-details/${order._id}#returns`} className="text-sm font-bold text-primary-dark">
+                                        Return or exchange
+                                    </Link>}
                                     <Link to={`/order-details/${order._id}`} className="text-sm font-bold text-primary hover:text-primary-dark flex items-center gap-1 transition-colors">
                                         View Full Order Details <ChevronRight size={16} />
                                     </Link>
@@ -211,6 +217,7 @@ const OrdersPage = () => {
                         ))}
                     </div>
                 )}
+                <Pagination compact currentPage={data?.pagination?.page} totalPages={data?.pagination?.totalPages} onPageChange={setPage} />
             </div>
             <Pagination currentPage={page} totalPages={data?.pagination?.totalPages} onPageChange={setPage} />
         </div>

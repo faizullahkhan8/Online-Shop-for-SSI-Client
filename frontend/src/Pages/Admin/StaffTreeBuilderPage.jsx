@@ -1,3 +1,4 @@
+import { usePendingActions } from "../../hooks/usePendingActions";
 import { PageLoading } from "../../Components/UI/PageLoading";
 import { FormField, FieldLabel, FieldControl } from "../../UI/FormField";
 import { useState, useEffect } from "react";
@@ -12,7 +13,8 @@ const StaffTreeBuilderPage = () => {
     const { data: staffList, loading: getLoading } = useGetStaff();
     const { createStaff, loading: createLoading } = useCreateStaff();
     const { updateStaff, loading: updateLoading } = useUpdateStaff();
-    const { deleteStaff, loading: deleteLoading } = useDeleteStaff();
+    const { deleteStaff } = useDeleteStaff();
+    const { pending, run, isLocked } = usePendingActions();
 
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [editingNode, setEditingNode] = useState(null);
@@ -77,8 +79,8 @@ const StaffTreeBuilderPage = () => {
     };
 
     const handleDelete = async (id) => {
-        if (window.confirm("Are you sure you want to delete this staff member? Any children will be moved to the top level.")) {
-            await deleteStaff(id);
+        if (!isLocked(id) && window.confirm("Are you sure you want to delete this staff member? Any children will be moved to the top level.")) {
+            await run(id, "Deleting…", () => deleteStaff(id));
         }
     };
 
@@ -144,8 +146,8 @@ const StaffTreeBuilderPage = () => {
                             <button onClick={() => handleOpenModal(node)} className="p-1.5 text-primary hover:bg-primary-pale rounded-md">
                                 <Edit2 size={16} />
                             </button>
-                            <button aria-label="Delete item" onClick={() => handleDelete(node._id)} className="p-1.5 text-red-600 hover:bg-red-50 rounded-md">
-                                <Trash2 size={16} />
+                            <button aria-label={pending[node._id] || "Delete item"} aria-busy={Boolean(pending[node._id])} disabled={Boolean(pending[node._id])} onClick={() => handleDelete(node._id)} className="p-1.5 text-red-600 hover:bg-red-50 rounded-md">
+                                {pending[node._id] ? <span role="status">Deleting…</span> : <Trash2 size={16} />}
                             </button>
                         </div>
                     </div>

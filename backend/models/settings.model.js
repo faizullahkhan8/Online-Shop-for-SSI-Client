@@ -34,6 +34,7 @@ const settingsSchema = new Schema(
             },
             freeDeliveryEnabled: { type: Boolean, default: false },
             freeDeliveryRadiusKm: { type: Number, min: 0.01, validate: Number.isFinite, default: 3 },
+            freeDeliveryCities: [{ type: String, trim: true, maxlength: 80 }],
             distanceRatePerKm: { type: Number, min: 0, validate: Number.isFinite, default: 50 },
             percentageRate: { type: Number, min: 0, validate: Number.isFinite, default: 5 },
             cityRates: [

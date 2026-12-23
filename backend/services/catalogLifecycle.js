@@ -1,6 +1,7 @@
 import { getLocalOrderModel, getLocalProductModel } from "../config/localDb.js";
 import { ErrorResponse } from "../utils/ErrorResponse.js";
 import { businessModels, prepareBusinessRecords, recordEvent, recordMovement } from "./businessRecords.js";
+import { claimCatalogSkus, normalizeSku } from "./catalogSku.js";
 
 const revision = product => product.revision || 0;
 export async function editCatalog(id, data, actor) {
@@ -18,17 +19,49 @@ export async function editCatalog(id, data, actor) {
         if (Array.isArray(data.variants)) {
             const retained = new Set(data.variants.filter(v => v._id).map(v => String(v._id)));
             const removed = product.variants.filter(v => !retained.has(String(v._id))).map(v => v._id);
+            if (product.catalogMode && (removed.length || retained.size !== data.variants.length))
+                throw new ErrorResponse("Keep the published variant combinations. You can deactivate a variant instead.", 409);
             if (removed.length && await getLocalOrderModel().exists({ items: { $elemMatch: { product: product._id, variantId: { $in: removed } } } }).session(session)) throw new ErrorResponse("An ordered variant cannot be removed. Mark it inactive instead", 409);
             for (const variant of data.variants) {
                 const old = variant._id && oldVariants.get(String(variant._id));
                 if (variant._id && !old) throw new ErrorResponse("Unknown variant. Reload the product", 409);
                 if (old && variant.stock !== undefined && Number(variant.stock) !== old.stock) throw new ErrorResponse("Variant stock changed or requires an adjustment. Reload and use Adjust stock", 409);
                 if (old) variant.stock = old.stock;
+                if (old && product.catalogMode) {
+                    if (normalizeSku(variant.sku) !== normalizeSku(old.sku)) throw new ErrorResponse("Published variant SKUs cannot be changed here.", 409);
+                    variant.sku = old.sku;
+                    variant.name = old.name;
+                    variant.optionValues = old.optionValues;
+                }
             }
         }
-        const allowed = ["name", "productType", "requiresPrescription", "vendor", "price", "minPrice", "maxPrice", "description", "details", "badges", "category", "lowStock", "images", "image", "imagekitFileId", "variants"];
+        const allowed = ["name", "slug", "productType", "vendor", "price", "minPrice", "maxPrice", "description", "details", "badges", "category", "lowStock", "images", "image", "imagekitFileId", "variants", "requiresPrescription"];
         for (const field of allowed) if (data[field] !== undefined) product.set(field, data[field]);
+        if (product.catalogMode) {
+            const assigned = new Set();
+            for (const variant of product.variants) {
+                const old = oldVariants.get(String(variant._id));
+                const incoming = data.variants?.find(row => String(row._id) === String(variant._id));
+                const byIndex = incoming?.imageIndices;
+                const ids = byIndex ? byIndex.map(index => product.images[index]?.fileId) : (old?.imageIds ?? []);
+                variant.imageIds = ids.filter(id => id && product.images.some(image => image.fileId === id));
+                for (const id of variant.imageIds) {
+                    if (assigned.has(id)) throw new ErrorResponse("Each image can be assigned to only one variant.", 409);
+                    assigned.add(id);
+                }
+                variant.imageIndices = variant.imageIds.map(id => product.images.findIndex(image => image.fileId === id));
+                variant.imageIndex = variant.imageIndices[0] ?? 0;
+            }
+            if (!product.images.length) throw new ErrorResponse("Keep at least one cover image.", 400);
+            product.image = product.images[0].filePath;
+            product.imagekitFileId = product.images[0].fileId;
+        }
+        const changedSkus = product.variants.filter(variant => normalizeSku(variant.sku) !== normalizeSku(oldVariants.get(String(variant._id))?.sku));
+        if (changedSkus.some(row => normalizeSku(row.sku) && product.variants.filter(variant => normalizeSku(variant.sku) === normalizeSku(row.sku)).length > 1))
+            throw new ErrorResponse("Each variant needs a distinct SKU.", 409);
+        await claimCatalogSkus(Product, product, changedSkus.map(row => ({ sku: row.sku, variantId: row._id, field: "variants" })), session);
         const active = product.variants.filter(v => v.active !== false);
+        if (product.catalogMode === "variants" && !active.length) throw new ErrorResponse("Keep at least one variant active or archive the product.", 409);
         product.hasVariants = active.length > 0;
         if (active.length) {
             product.price = Math.min(...active.map(v => v.price));
@@ -80,7 +113,7 @@ export async function adjustInventory(id, actor, data, identity) {
         if (variantId && !variant) throw new ErrorResponse("Variant not found", 400);
         const shared = product.variants.length > 0 && product.variants.every(v => v.stock === 0) && product.stock > 0;
         if (shared && variant) throw new ErrorResponse("Adjust the shared balance before assigning variant stock", 409);
-        if (!variant && product.variants.some(v => v.active !== false) && !shared) throw new ErrorResponse("Choose a variant to adjust", 400);
+        if (!variant && (product.catalogMode === "variants" || product.variants.some(v => v.active !== false) && !shared)) throw new ErrorResponse("Choose a variant to adjust", 400);
         const balance = (variant ? variant.stock : product.stock) + delta;
         if (!Number.isSafeInteger(balance) || balance < 0) throw new ErrorResponse("Adjustment would create invalid stock", 409);
         if (variant) {

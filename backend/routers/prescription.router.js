@@ -1,10 +1,8 @@
 import express from "express";
+import { prescriptionRoles } from "../utils/staffRoles.js";
 import { isAuth, authorize, optionalAuth } from "../middlewares/auth.middleware.js";
-import { upload, imagekitUpload } from "../middlewares/multer.middleware.js";
+import { upload, uploadPrivatePrescription } from "../middlewares/multer.middleware.js";
 import {
-    getCheckoutPrescriptionStatus,
-    uploadCheckoutPrescription,
-    getCheckoutPrescriptionImage,
     uploadPrescription,
     validatePrescriptionLocation,
     getAllPrescriptions,
@@ -13,29 +11,34 @@ import {
     updatePrescriptionStatus,
     deletePrescription,
     getUnreadPrescriptionsCount,
-    markPrescriptionViewed
+    markPrescriptionViewed,
+    getCheckoutPrescriptionStatus,
+    uploadCheckoutPrescription,
+    getCheckoutPrescriptionImage,
+    getPrescriptionImage,
 } from "../controllers/prescription.controller.js";
 
 const router = express.Router();
 
 router
     .route("/")
-    .post(optionalAuth, upload.single("image"), validatePrescriptionLocation, imagekitUpload, uploadPrescription)
-    .get(isAuth, authorize("admin"), getAllPrescriptions);
+    .post(optionalAuth, upload.single("image"), validatePrescriptionLocation, uploadPrivatePrescription, uploadPrescription)
+    .get(isAuth, authorize(prescriptionRoles), getAllPrescriptions);
 
-router.post("/checkout/status", isAuth, getCheckoutPrescriptionStatus);
-router.post("/checkout", isAuth, upload.single("image"), uploadCheckoutPrescription);
-router.get("/:id/checkout-image", isAuth, authorize("admin"), getCheckoutPrescriptionImage);
 
 router.route("/my").get(isAuth, getUserPrescriptions);
+router.post("/checkout/status", isAuth, getCheckoutPrescriptionStatus);
+router.post("/checkout", isAuth, upload.single("image"), uploadCheckoutPrescription);
+router.get("/:id/checkout-image", isAuth, authorize(prescriptionRoles), getCheckoutPrescriptionImage);
+router.get("/:id/document", isAuth, authorize(prescriptionRoles), getPrescriptionImage);
 
-router.get("/unread-count", isAuth, authorize("admin"), getUnreadPrescriptionsCount);
+router.get("/unread-count", isAuth, authorize(prescriptionRoles), getUnreadPrescriptionsCount);
 
 router
     .route("/:id/status")
-    .put(isAuth, authorize("admin"), updatePrescriptionStatus);
+    .put(isAuth, authorize(prescriptionRoles), updatePrescriptionStatus);
 
-router.put("/:id/mark-viewed", isAuth, authorize("admin"), markPrescriptionViewed);
+router.put("/:id/mark-viewed", isAuth, authorize(prescriptionRoles), markPrescriptionViewed);
 
 router
     .route("/:id")

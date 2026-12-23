@@ -10,12 +10,21 @@ import {
 import { accessSessionCookie, clearSessionCookies, readSessionCookie, sessionExpired, startSession } from "../utils/jwt.js";
 import { ErrorResponse } from "../utils/ErrorResponse.js";
 import { deleteImageKitFile } from "../utils/DeleteFileImageKit.js";
-import { sendSMS } from "../utils/smsService.js";
+import { emailAddress, readEmailSettings } from "../services/email/emailSettings.js";
+import { deliverNotification, notificationRule } from "../services/notificationRules.js";
 import { disconnectUserSockets } from "../config/socket.js";
+import { accountRoles, staffRoles } from "../utils/staffRoles.js";
+import { prepareBusinessRecords, recordEvent } from "../services/businessRecords.js";
+import { randomUUID } from "node:crypto";
 
 import { profileAddresses } from "../utils/profileAddresses.js";
 
 import { generateOTP, hashOTP, matchesOTP } from "../utils/otp.js";
+import { normalizePhone } from "../services/sms/config.js";
+
+const pendingRegistration = { role: "user", isPhoneVerified: { $ne: true }, verifiedEmail: null };
+const registrationDestination = (user, channel) => channel === "email" ? user.email : normalizePhone(user.phone);
+const registrationLabel = channel => channel === "email" ? "email address" : "phone";
 
 export const registerUser = asyncHandler(async (req, res, next) => {
     const UserModel = getLocalUserModel();
@@ -24,11 +33,17 @@ export const registerUser = asyncHandler(async (req, res, next) => {
         return next(new ErrorResponse("User model not initiated.", 404));
     }
 
-    const { name, email, phone, password } = req.body;
+    const { name, email: rawEmail, phone, password } = req.body;
 
-    if ([name, email, password, phone].some(value => typeof value !== "string" || !value.trim()) || password.length > 128) {
-        return next(new ErrorResponse("All fields are required including phone", 400));
+    if ([name, password, phone].some(value => typeof value !== "string" || !value.trim()) || password.length > 128) {
+        return next(new ErrorResponse("Name, phone number, and a valid password are required.", 400));
     }
+    const email = emailAddress(typeof rawEmail === "string" ? rawEmail.trim().toLowerCase() : rawEmail);
+    if (email.endsWith("@user.medicare.com")) {
+        return next(new ErrorResponse("Enter your own email address.", 400));
+    }
+    const { configuration } = await readEmailSettings();
+    const step = notificationRule(configuration, "REGISTRATION_OTP").steps[0];
 
     const isEmailExists = await UserModel.findOne({ email });
     if (isEmailExists) return next(new ErrorResponse("Email already exists", 400));
@@ -47,6 +62,8 @@ export const registerUser = asyncHandler(async (req, res, next) => {
             phone,
             isPhoneVerified: false,
             phoneVerificationOtp: hashOTP(otp),
+            phoneVerificationDestination: registrationDestination({ email, phone }, step.channel),
+            registrationDelivery: step,
             phoneVerificationLastSentAt: new Date(),
             phoneVerificationExpires: new Date(Date.now() + 10 * 60 * 1000) // 10 mins
         });
@@ -55,14 +72,18 @@ export const registerUser = asyncHandler(async (req, res, next) => {
         return next(error);
     }
 
-    // Send OTP SMS
-    const smsSent = await sendSMS("REGISTRATION_OTP", phone, { otp });
+    const outcome = await deliverNotification("REGISTRATION_OTP", step, { phone, email }, { otp }, configuration);
+    const sent = outcome.status === "accepted";
 
     return res.status(201).json({
         success: true,
-        smsSent,
+        smsSent: sent && step.channel === "sms",
+        sent,
+        channel: step.channel,
         verificationRequired: true,
-        message: smsSent ? "OTP sent to phone for verification" : "Account created, but the verification SMS could not be sent. Please retry sending the code.",
+        message: sent ? `Verification code sent to your ${registrationLabel(step.channel)}.`
+            : outcome.status === "unknown" ? "Delivery could not be confirmed. Check for the code before requesting another."
+                : "Account created. The verification code could not be sent. Please request another code.",
         userId: user._id,
     });
 });
@@ -71,22 +92,26 @@ export const resendOTP = asyncHandler(async (req, res, next) => {
     const UserModel = getLocalUserModel();
     const { userId } = req.body;
     if (typeof userId !== "string" || !/^[a-f0-9]{24}$/i.test(userId)) return next(new ErrorResponse("Invalid user ID", 400));
-    const user = await UserModel.findOneAndUpdate({ _id: userId, isPhoneVerified: false,
+    const user = await UserModel.findOneAndUpdate({ _id: userId, ...pendingRegistration,
         $or: [{ phoneVerificationLastSentAt: { $exists: false } }, { phoneVerificationLastSentAt: { $lte: new Date(Date.now() - 60000) } }] },
         { $set: { phoneVerificationLastSentAt: new Date() } }, { returnDocument: "after" })
-        .select("+phoneVerificationOtp +phoneVerificationExpires");
+        .select("+phoneVerificationOtp +registrationDelivery");
     if (!user) {
         res.set("Retry-After", "60");
         return next(new ErrorResponse("Wait one minute before requesting another code, or check whether this account is already verified.", 429));
     }
     const otp = generateOTP();
-    const smsSent = await sendSMS("REGISTRATION_OTP", user.phone, { otp });
-    if (!smsSent) return res.status(503).json({ success: false, smsSent: false, verificationRequired: true, userId,
-        message: "Verification SMS could not be sent. Your previous code remains valid until its expiry." });
-    const updated = await UserModel.updateOne({ _id: userId, isPhoneVerified: false, phoneVerificationOtp: user.phoneVerificationOtp },
-        { $set: { phoneVerificationOtp: hashOTP(otp), phoneVerificationExpires: new Date(Date.now() + 600000), phoneVerificationAttempts: 0 } });
+    const step = user.registrationDelivery ?? notificationRule({}, "REGISTRATION_OTP").steps[0];
+    const outcome = await deliverNotification("REGISTRATION_OTP", step, user, { otp });
+    const sent = outcome.status === "accepted";
+    if (!sent && outcome.status !== "unknown") return res.status(503).json({ success: false, smsSent: false, channel: step.channel,
+        message: "The code could not be sent. Your previous code remains valid until its expiry." });
+    const updated = await UserModel.updateOne({ _id: userId, phone: user.phone, email: user.email, ...pendingRegistration, phoneVerificationOtp: user.phoneVerificationOtp },
+        { $set: { phoneVerificationOtp: hashOTP(otp), phoneVerificationDestination: registrationDestination(user, step.channel), phoneVerificationExpires: new Date(Date.now() + 600000), phoneVerificationAttempts: 0 } });
     if (!updated.modifiedCount) return next(new ErrorResponse("Verification state changed. Please log in or request a new code.", 409));
-    return res.json({ success: true, smsSent: true, message: "OTP resent successfully" });
+    return res.json({ success: true, sent, smsSent: sent && step.channel === "sms", channel: step.channel,
+        message: sent ? `A new code was sent to your ${registrationLabel(step.channel)}.`
+            : "Delivery could not be confirmed. Check for the newest code before requesting another." });
 });
 
 export const verifyPhone = asyncHandler(async (req, res, next) => {
@@ -95,19 +120,28 @@ export const verifyPhone = asyncHandler(async (req, res, next) => {
     if (typeof userId !== "string" || !/^[a-f0-9]{24}$/i.test(userId) || typeof otp !== "string" || !/^\d{6}$/.test(otp)) {
         return next(new ErrorResponse("A valid user ID and six-digit OTP are required", 400));
     }
-    const user = await UserModel.findOneAndUpdate({ _id: userId, isPhoneVerified: false,
+    const user = await UserModel.findOneAndUpdate({ _id: userId, ...pendingRegistration,
         phoneVerificationExpires: { $gt: new Date() },
         $or: [{ phoneVerificationAttempts: { $lt: 5 } }, { phoneVerificationAttempts: { $exists: false } }] },
         { $inc: { phoneVerificationAttempts: 1 } }, { returnDocument: "after" })
-        .select("+phoneVerificationOtp +phoneVerificationExpires");
+        .select("+phoneVerificationOtp +phoneVerificationExpires +phoneVerificationDestination +registrationDelivery");
     if (!user) return next(new ErrorResponse("Code expired, already used, or attempt limit reached. Request a new code.", 400));
     if (!matchesOTP(otp, user.phoneVerificationOtp)) return next(new ErrorResponse("Invalid OTP", 400));
-    const verified = await UserModel.findOneAndUpdate({ _id: userId, isPhoneVerified: false, phoneVerificationOtp: user.phoneVerificationOtp },
-        { $set: { isPhoneVerified: true }, $unset: { phoneVerificationOtp: 1, phoneVerificationExpires: 1, phoneVerificationAttempts: 1 } },
+    const channel = user.registrationDelivery?.channel ?? "sms";
+    const destination = registrationDestination(user, channel);
+    if ((user.phoneVerificationDestination && user.phoneVerificationDestination !== destination) ||
+        (channel === "email" && !user.phoneVerificationDestination)) {
+        return next(new ErrorResponse("Verification contact changed. Request a new code.", 400));
+    }
+    const verification = channel === "email" ? { verifiedEmail: destination } : { isPhoneVerified: true };
+    if (channel === "sms" && destination && user.phoneVerificationDestination === destination) verification.verifiedRecoveryPhone = destination;
+    const verified = await UserModel.findOneAndUpdate({ _id: userId, phone: user.phone, email: user.email, ...pendingRegistration,
+        phoneVerificationOtp: user.phoneVerificationOtp, phoneVerificationExpires: { $gt: new Date() } },
+        { $set: verification, $unset: { phoneVerificationOtp: 1, phoneVerificationExpires: 1, phoneVerificationAttempts: 1, phoneVerificationDestination: 1, registrationDelivery: 1 } },
         { returnDocument: "after" });
     if (!verified) return next(new ErrorResponse("Code already used or replaced", 409));
     startSession(res, verified);
-    return res.json({ success: true, message: "Phone verified successfully and logged in", user: verified });
+    return res.json({ success: true, message: "Account verified and logged in successfully", user: verified });
 });
 
 export const loginUser = asyncHandler(async (req, res, next) => {
@@ -124,7 +158,7 @@ export const loginUser = asyncHandler(async (req, res, next) => {
     }
 
     const query = email ? { email: email.trim().toLowerCase() } : { phone: phone.trim() };
-    const user = await UserModel.findOne(query).select("+password");
+    const user = await UserModel.findOne(query).select("+password +verifiedEmail +registrationDelivery");
 
     if (!user) {
         return next(new ErrorResponse("Invalid credentials", 400));
@@ -135,11 +169,19 @@ export const loginUser = asyncHandler(async (req, res, next) => {
         return next(new ErrorResponse("Invalid credentials", 400));
     }
 
-    if (user.role === 'user' && !user.isPhoneVerified) {
+    if (staffRoles.includes(user.role) && !email) {
+        return next(new ErrorResponse("Use your staff email address to log in.", 403));
+    }
+
+    if (user.role === "user" && !user.isPhoneVerified && !(email && user.verifiedEmail === user.email)) {
+        if (user.verifiedEmail === user.email) {
+            return next(new ErrorResponse("Use your verified email address to log in.", 403));
+        }
         return res.status(403).json({
             success: false,
-            message: "Please verify your phone number first",
+            message: "Please verify your account first",
             userId: user._id,
+            channel: user.registrationDelivery?.channel ?? "sms",
         });
     }
 
@@ -405,7 +447,11 @@ export const addUserFromAdmin = asyncHandler(async (req, res, next) => {
         return next(new ErrorResponse("User model not initiated.", 404));
     }
 
-    const { name, email, password, role, phone } = req.body;
+    const { name, email, password, role = "user", phone } = req.body;
+    if (!accountRoles.includes(role)) throw new ErrorResponse("Invalid account role.", 400);
+    if (staffRoles.includes(role) && (typeof password !== "string" || password.trim().length < 12 || Buffer.byteLength(password) > 72)) {
+        throw new ErrorResponse("Use a staff password of at least 12 characters and at most 72 bytes.", 400);
+    }
 
     if (!name || !email || !password) {
         return next(
@@ -425,7 +471,7 @@ export const addUserFromAdmin = asyncHandler(async (req, res, next) => {
         name,
         email,
         password,
-        role: role || "user",
+        role,
         phone: phone || "0000000000",
         isVerified: true,
     });
@@ -441,4 +487,34 @@ export const addUserFromAdmin = asyncHandler(async (req, res, next) => {
             phone: user.phone,
         },
     });
+});
+
+export const changeAccountRole = asyncHandler(async (req, res) => {
+    const { id } = req.params;
+    const { role, expectedRole } = req.body || {};
+    const editableRoles = ["user", ...staffRoles];
+    if (!/^[a-f0-9]{24}$/i.test(id) || !editableRoles.includes(role) || !editableRoles.includes(expectedRole)) {
+        throw new ErrorResponse("Select a valid customer or staff role.", 400);
+    }
+    const User = getLocalUserModel();
+    await prepareBusinessRecords();
+    const key = `user:${id}:role:${randomUUID()}`;
+    const changedId = await User.db.transaction(async session => {
+        const target = await User.findById(id).select("+verifiedEmail").session(session);
+        if (!target) throw new ErrorResponse("Account not found.", 404);
+        if (target.role === "admin" || String(req.user._id) === id) {
+            throw new ErrorResponse("Administrator accounts are protected from role changes.", 403);
+        }
+        if (target.role === role) return null;
+        if (target.role !== expectedRole) throw new ErrorResponse("This role changed. Refresh the users list and try again.", 409);
+        if (target.role === "user" && !target.isPhoneVerified && !(target.email && target.verifiedEmail === target.email)) {
+            throw new ErrorResponse("Verify this customer account before assigning staff access.", 409);
+        }
+        await User.updateOne({ _id: id }, { $set: { role }, $inc: { sessionVersion: 1 } }, { session, runValidators: true });
+        await recordEvent(session, { key, aggregate: "user", recordId: target._id, actor: req.user._id,
+            action: "role_changed", details: { from: target.role, to: role } });
+        return String(target._id);
+    });
+    if (changedId) disconnectUserSockets(changedId);
+    res.json({ success: true, role });
 });

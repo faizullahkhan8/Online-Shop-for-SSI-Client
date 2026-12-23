@@ -18,7 +18,7 @@ import {
     useDeleteHeroSlide,
 } from "../../api/hooks/hero.api.js";
 import Input from "../../UI/Input.jsx";
-import { handleImageError } from "../../utils/imageHelper";
+import { getImageUrl, handleImageError } from "../../utils/imageHelper";
 
 const HeroManager = () => {
     const { slides, loading } = useGetHeroSlides();
@@ -43,7 +43,7 @@ const HeroManager = () => {
             isActive: slide.isActive,
             isRemoveBg: false,
         });
-        setPreviewUrl(`${import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT}/${slide.image}`);
+        setPreviewUrl(getImageUrl(slide.image, "carousel"));
         setIsModalOpen(true);
     };
 
@@ -125,7 +125,7 @@ const HeroManager = () => {
                         >
                             <div className={`h-40 relative overflow-hidden bg-gray-100`}>
                                 <img
-                                    src={`${import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT}/${slide.image}`}
+                                    src={getImageUrl(slide.image, "carousel")}
                                     alt="Hero Slide"
                                     onError={(e) => handleImageError(e, "carousel")}
                                     className="w-full h-full object-contain"

@@ -1,6 +1,6 @@
 import expressAsyncHandler from "express-async-handler";
 import { getLocalSettingsModel, getLocalSmsAttemptModel } from "../config/localDb.js";
-import { nonNegativeAmount } from "../utils/orderPricing.js";
+import { nonNegativeAmount, normalizeShippingCity } from "../utils/orderPricing.js";
 import { ErrorResponse } from "../utils/ErrorResponse.js";
 import { resolveSmsConfig, validateSmsDraft, normalizePhone, applySmsConfiguration, serializeSmsConfigurations } from "../services/sms/config.js";
 import { smsProviderMetadata } from "../services/sms/registry.js";
@@ -69,6 +69,11 @@ export const updateSettings = expressAsyncHandler(async (req, res, next) => {
     if (advancedShipping?.freeDeliveryRadiusKm !== undefined &&
         nonNegativeAmount(advancedShipping.freeDeliveryRadiusKm, "Free-delivery radius") < 0.01) {
         throw new ErrorResponse("Free-delivery radius must be at least 0.01 km", 400);
+    }
+    const cities = advancedShipping?.freeDeliveryCities;
+    if (cities !== undefined && (!Array.isArray(cities) || cities.length > 30 ||
+        cities.some(city => typeof city !== "string" || city.trim().length > 80 || !normalizeShippingCity(city)))) {
+        throw new ErrorResponse("Enter up to 30 eligible city names, each up to 80 characters.", 400);
     }
     if (advancedShipping?.freeDeliveryEnabled === true) {
         const store = advancedShipping.storeLocation;

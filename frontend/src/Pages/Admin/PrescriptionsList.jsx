@@ -1,23 +1,29 @@
-import Pagination from "../../Components/Pagination.jsx";
-import { fetchCheckoutPrescriptionImage, fetchPrescriptionDetail } from "../../api/hooks/prescription.api.js";
+import { usePendingActions } from "../../hooks/usePendingActions";
 import { PageLoading } from "../../Components/UI/PageLoading";
 import { QueryError } from "../../UI/QueryState";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "react-toastify";
 import {
     useGetAllPrescriptions,
     useUpdatePrescriptionStatus,
     useDeletePrescription,
-    useMarkPrescriptionViewed
+    viewPrescriptionDocument,
 } from "../../api/hooks/prescription.api.js";
-import { Eye, Trash2, X, Check, Loader, Printer, Download } from "lucide-react";
+import { Eye, Trash2, X, Check, Loader, Printer, Download, MapPin } from "lucide-react";
 import { useSocket, SOCKET_EVENTS } from "../../context/SocketContext";
 import { useQueryClient } from "@tanstack/react-query";
+import Pagination from "../../Components/Pagination";
+import { useSelector } from "react-redux";
+
+const escapeHtml = value => String(value).replace(/[&<>"']/g, character => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+}[character]));
 
 const PrescriptionsList = () => {
     const [page, setPage] = useState(1);
-    const [openedPrescription, setOpenedPrescription] = useState(null);
-    const { data: prescriptionsData, loading: loading, error: queryError } = useGetAllPrescriptions(page);
+    const [status, setStatus] = useState("");
+    const isAdmin = useSelector(state => state.auth.user?.role === "admin");
+    const { data: prescriptionsData, loading, error: queryError, refetch } = useGetAllPrescriptions({ page, status });
     const { updatePrescriptionStatus } = useUpdatePrescriptionStatus();
     const { deletePrescription } = useDeletePrescription();
     const { socket } = useSocket();
@@ -26,103 +32,94 @@ const PrescriptionsList = () => {
     const prescriptions = prescriptionsData?.prescriptions || [];
     const [reopenTarget, setReopenTarget] = useState(null);
     const [reopenReason, setReopenReason] = useState("");
-    const [decisionBusy, setDecisionBusy] = useState(false);
-    const [decisionError, setDecisionError] = useState("");
+    const { pending, run, isLocked } = usePendingActions();
+    const [errors, setErrors] = useState({});
+    const setRowError = (id, message) => setErrors(previous => ({ ...previous, [id]: message }));
+    const reopenBusy = Boolean(reopenTarget && pending[reopenTarget._id]);
     const [selectedImage, setSelectedImage] = useState(null);
-    const [viewingId, setViewingId] = useState(null);
-    const viewRequest = useRef(null);
-    useEffect(() => () => viewRequest.current?.abort(), []);
-    useEffect(() => {
-        if (!selectedImage?.startsWith("blob:")) return;
-        return () => URL.revokeObjectURL(selectedImage);
-    }, [selectedImage]);
-
-    const getImageUrl = (img) => {
-        if (!img) return "https://placehold.co/600x800/F4F8EE/74AA34?text=No+Image";
-        if (img.startsWith("blob:") || img.startsWith("http://") || img.startsWith("https://")) return img;
-        const endpoint = import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT;
-        if (endpoint) {
-            return `${endpoint.replace(/\/+$/, "")}/${img.replace(/^\/+/, "")}`;
-        }
-        return img;
-    };
 
     // Live socket listener for instant prescription uploads
     useEffect(() => {
         if (!socket) return;
 
-        const handleNewPrescription = () => {
-            queryClient.invalidateQueries({ queryKey: ["prescriptions"] });
+        const refresh = () => queryClient.invalidateQueries({ queryKey: ["prescriptions", "all"] });
+        socket.on(SOCKET_EVENTS.PRESCRIPTION_NEW, refresh);
+        socket.on(SOCKET_EVENTS.PRESCRIPTION_STATUS_UPDATED, refresh);
+        return () => {
+            socket.off(SOCKET_EVENTS.PRESCRIPTION_NEW, refresh);
+            socket.off(SOCKET_EVENTS.PRESCRIPTION_STATUS_UPDATED, refresh);
         };
-
-        socket.on(SOCKET_EVENTS.PRESCRIPTION_NEW, handleNewPrescription);
-        return () => socket.off(SOCKET_EVENTS.PRESCRIPTION_NEW, handleNewPrescription);
     }, [socket, queryClient]);
 
-    const handleStatusChange = async (id, newStatus, options = {}) => {
-        setDecisionBusy(true); setDecisionError("");
+    const handleStatusChange = (id, newStatus, options = {}) => run(id, "Updating status…", async () => {
+        setRowError(id, "");
         try {
             const data = await updatePrescriptionStatus(id, newStatus, { expectedStatus: prescriptions.find(p => p._id === id)?.status, ...options });
             if (data.success) {
                 toast.success("Status updated successfully");
-                setReopenTarget(null); setReopenReason("");
+                if (options.action === "reopen") { setReopenTarget(null); setReopenReason(""); }
             }
         } catch (error) {
-            setDecisionError(error.response?.data?.message || "Failed to update status");
-        } finally { setDecisionBusy(false); }
-    };
+            setRowError(id, error.response?.data?.message || "Failed to update status");
+            if (!error.response || error.response.status === 409) {
+                await queryClient.invalidateQueries({ queryKey: ["prescriptions"] });
+            }
+        }
+    });
 
     const handleDelete = async (id) => {
-        if (!window.confirm("Are you sure you want to archive this prescription?")) return;
-
-        try {
-            const data = await deletePrescription(id);
-            if (data.success) {
-                toast.success("Prescription archived successfully");
+        if (isLocked(id) || !window.confirm("Are you sure you want to archive this prescription?")) return;
+        return run(id, "Archiving…", async () => {
+            setRowError(id, "");
+            try {
+                const data = await deletePrescription(id);
+                if (data.success) toast.success("Prescription archived successfully");
+            } catch (error) {
+                setRowError(id, error.response?.data?.message || "Failed to archive prescription");
             }
-        } catch (error) {
-            toast.error("Failed to delete prescription");
-        }
+        });
     };
 
-    const { markAsViewed } = useMarkPrescriptionViewed();
+    useEffect(() => () => {
+        if (selectedImage) URL.revokeObjectURL(selectedImage.url);
+    }, [selectedImage]);
 
-    const handleViewImage = async p => {
-        viewRequest.current?.abort();
-        const request = new AbortController();
-        viewRequest.current = request;
-        setViewingId(p._id);
+    const openDocument = (prescription, action = "view") => run(prescription._id, "Opening document…", async () => {
+        setRowError(prescription._id, "");
+        const printWindow = action === "print" ? window.open("", "_blank", "width=900,height=1100") : null;
+        if (action === "print" && !printWindow) {
+            toast.error("Please allow popups in your browser to print prescriptions.");
+            return;
+        }
         try {
-            const detail = await fetchPrescriptionDetail(p._id, request.signal);
-            const checkout = Boolean(detail.checkoutItems?.length);
-            const image = checkout ? await fetchCheckoutPrescriptionImage(p._id, request.signal) : null;
-            if (request.signal.aborted) return;
-            setOpenedPrescription(detail);
-            setSelectedImage(image ? URL.createObjectURL(image) : detail.image);
-            if (checkout) {
-                queryClient.invalidateQueries({ queryKey: ["prescriptions"] });
-                queryClient.invalidateQueries({ queryKey: ["unread-prescriptions-count"] });
-            } else if (!detail.isViewed) await markAsViewed(p._id);
+            const blob = await viewPrescriptionDocument(prescription._id);
+            const url = URL.createObjectURL(blob);
+            if (action === "print") {
+                handlePrint({ url, prescription }, printWindow);
+                setTimeout(() => URL.revokeObjectURL(url), 60_000);
+            } else if (action === "download") {
+                handleDownload(url);
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+            } else {
+                setSelectedImage({ url, prescription });
+            }
+            if (!prescription.isViewed) {
+                void queryClient.invalidateQueries({ queryKey: ["prescriptions"] });
+                void queryClient.invalidateQueries({ queryKey: ["unread-prescriptions-count"] });
+            }
         } catch {
-            if (!request.signal.aborted) toast.error("Could not load the prescription document.");
-        } finally {
-            if (viewRequest.current === request && !request.signal.aborted) setViewingId(null);
+            printWindow?.close();
+            setRowError(prescription._id, "Could not open the prescription document. Try again.");
         }
-    };
+    });
 
-    const handlePrint = (item) => {
-        if (!item) return;
-        const imgPath = typeof item === "string" ? item : item.image;
-        const escape = value => String(value ?? "").replace(/[&<>"']/g, character =>
-            ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]));
-        const url = escape(getImageUrl(imgPath));
-        const patientName = escape(item.name || item.userId?.name || "Customer");
-        const patientPhone = escape(item.phone || item.userId?.phone || "N/A");
-        const patientAddress = escape(item.address?.text || "N/A");
+    const handlePrint = ({ url, prescription: item }, printWindow = window.open("", "_blank", "width=900,height=1100")) => {
+        const patientName = escapeHtml(item.name || item.userId?.name || "Customer");
+        const patientPhone = escapeHtml(item.phone || item.userId?.phone || "N/A");
+        const patientAddress = escapeHtml(item.address?.text || "N/A");
         const uploadDate = item.createdAt ? new Date(item.createdAt).toLocaleDateString() : new Date().toLocaleDateString();
-        const status = escape((item.status || "Pending").toUpperCase());
+        const status = escapeHtml((item.status || "Pending").toUpperCase());
 
-        const printWindow = window.open("", "_blank", "width=900,height=1100");
         if (!printWindow) {
             toast.error("Please allow popups in your browser to print prescriptions.");
             return;
@@ -300,38 +297,35 @@ const PrescriptionsList = () => {
                     Printed on ${new Date().toLocaleString()} • Zada Pharmacy Management System
                 </div>
 
-                <script>
-                    const img = document.getElementById('print-image');
-                    const triggerPrint = () => {
-                        window.focus();
-                        window.print();
-                        setTimeout(() => { window.close(); }, 400);
-                    };
-
-                    if (img.complete) {
-                        setTimeout(triggerPrint, 250);
-                    } else {
-                        img.onload = () => setTimeout(triggerPrint, 250);
-                        img.onerror = () => {
-                            alert('Error loading image for print.');
-                            window.close();
-                        };
-                    }
-                </script>
             </body>
             </html>
         `;
 
+        if (printWindow.closed) return;
+        printWindow.opener = null;
         printWindow.document.open();
         printWindow.document.write(htmlContent);
         printWindow.document.close();
+        const image = printWindow.document.getElementById("print-image");
+        const print = async () => {
+            try {
+                await image.decode();
+                if (printWindow.closed) return;
+                printWindow.focus();
+                printWindow.print();
+                setTimeout(() => printWindow.close(), 400);
+            } catch {
+                printWindow.close();
+                toast.error("Could not load the prescription for printing.");
+            }
+        };
+        void print();
     };
 
-    const handleDownload = (img) => {
-        const url = getImageUrl(img);
+    const handleDownload = (url) => {
         const a = document.createElement("a");
         a.href = url;
-        a.download = "Prescription.jpg";
+        a.download = "Prescription.webp";
         a.target = "_blank";
         document.body.appendChild(a);
         a.click();
@@ -348,17 +342,29 @@ const PrescriptionsList = () => {
         }
     };
 
-    if (queryError) return <QueryError />;
-
-    if (loading) return <PageLoading variant="table" />;
-
     return (
         <div className="p-6">
-            <h1 className="text-3xl font-display text-gray-900 mb-6">Prescriptions Management</h1>
+            <header className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+                <div>
+                    <h1 className="text-3xl font-display text-gray-900">Prescriptions Management</h1>
+                    {prescriptionsData?.pagination && <p className="mt-1 text-sm text-gray-600">{prescriptionsData.pagination.total} matching prescriptions</p>}
+                </div>
+                <label className="grid gap-1 text-sm font-semibold text-gray-700">
+                    Prescription status
+                    <select value={status} onChange={event => { setStatus(event.target.value); setPage(1); }} className="min-h-11 rounded-xl border border-gray-300 bg-white px-3">
+                        <option value="">All statuses</option>
+                        <option value="pending">Pending</option>
+                        <option value="processing">Processing</option>
+                        <option value="completed">Completed</option>
+                        <option value="rejected">Rejected</option>
+                    </select>
+                </label>
+            </header>
 
-            {decisionError && <p role="alert" className="rounded-lg border border-red-200 bg-white p-4 text-sm text-red-700">{decisionError}</p>}
-            {reopenTarget && <form onSubmit={e => { e.preventDefault(); handleStatusChange(reopenTarget._id, "pending", { action: "reopen", reason: reopenReason }); }} className="mb-5 space-y-3 rounded-xl border bg-white p-5"><h3 className="font-semibold">Reopen prescription for {reopenTarget.name}</h3><label className="block text-sm">Reason<input required maxLength={1000} value={reopenReason} onChange={e => setReopenReason(e.target.value)} className="mt-1 block w-full rounded-lg border p-2" /></label><button disabled={decisionBusy} className="rounded-lg bg-primary px-4 py-2 text-white">Reopen for review</button><button type="button" className="ml-4" onClick={() => setReopenTarget(null)}>Cancel</button></form>}
-            {<div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
+            {queryError && <QueryError onRetry={refetch} />}
+            {loading && <PageLoading variant="table" />}
+            {reopenTarget && <form onSubmit={e => { e.preventDefault(); handleStatusChange(reopenTarget._id, "pending", { action: "reopen", reason: reopenReason }); }} className="mb-5 space-y-3 rounded-xl border bg-white p-5"><h3 className="font-semibold">Reopen prescription for {reopenTarget.name}</h3><label className="block text-sm">Reason<input required maxLength={1000} value={reopenReason} onChange={e => setReopenReason(e.target.value)} className="mt-1 block w-full rounded-lg border p-2" /></label><button disabled={reopenBusy} aria-busy={reopenBusy} className="rounded-lg bg-primary px-4 py-2 text-white">{reopenBusy ? "Reopening…" : "Reopen for review"}</button><button type="button" disabled={reopenBusy} className="ml-4" onClick={() => setReopenTarget(null)}>Cancel</button>{errors[reopenTarget._id] && <p role="alert" className="text-sm text-red-800">{errors[reopenTarget._id]}</p>}</form>}
+            {prescriptionsData && <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
                     <div role="region" aria-label="Prescriptions table" tabIndex={0} className="overflow-x-auto">
                         <table className="w-full text-left text-sm text-gray-600">
                             <thead className="bg-gray-50 text-gray-900 font-semibold border-b border-gray-100">
@@ -374,7 +380,7 @@ const PrescriptionsList = () => {
                             <tbody className="divide-y divide-gray-100">
                                 {prescriptions.length === 0 ? (
                                     <tr>
-                                        <td colSpan="5" className="px-6 py-10 text-center text-gray-500">
+                                        <td colSpan="6" className="px-6 py-10 text-center text-gray-500">
                                             No prescriptions found.
                                         </td>
                                     </tr>
@@ -391,57 +397,81 @@ const PrescriptionsList = () => {
                                                     )}
                                                     <span>{p.name || p.userId?.name || "Unknown"}</span>
                                                 </div>
-                                                <div className="text-xs text-gray-500 font-normal mt-0.5">{p.status}</div>
+                                                <div className="text-xs text-gray-500 font-normal mt-0.5">{p.phone || p.userId?.phone || p.userId?.email || "No phone"}</div>
                                             </td>
                                             <td className="px-6 py-4">
-                                                <span className="text-xs text-gray-600">Open document for details</span>
+                                                <div className="text-xs text-gray-700 max-w-[200px] truncate">{p.address?.text || "No address text"}</div>
+                                                {p.address?.lat && p.address?.lng && (
+                                                    <a
+                                                        href={`https://www.google.com/maps?q=${p.address.lat},${p.address.lng}`}
+                                                        target="_blank"
+                                                        rel="noreferrer"
+                                                        className="text-xs text-primary hover:text-blue-800 flex items-center gap-1 mt-1 font-medium"
+                                                    >
+                                                        <MapPin size={12} /> View on Map
+                                                    </a>
+                                                )}
                                             </td>
                                             <td className="px-6 py-4">
                                                 <select
                                                     value={p.status}
                                                     aria-label={`Status for ${p.name}`}
-                                                    disabled={decisionBusy || ["completed", "rejected"].includes(p.status)}
-                                                    onChange={event => {
-                                                        const status = event.target.value;
-                                                        const action = p.checkoutItems?.length && status === "completed" ? "approve_checkout" : undefined;
-                                                        void handleStatusChange(p._id, status, { action });
-                                                    }}
+                                                    disabled={Boolean(pending[p._id]) || ["completed", "rejected"].includes(p.status)}
+                                                    onChange={(e) => handleStatusChange(p._id, e.target.value, p.checkoutItems?.length && e.target.value === "completed" ? { action: "approve_checkout" } : {})}
                                                     className="text-xs border border-gray-200 rounded p-1 outline-none font-semibold text-gray-700 bg-white"
                                                 >
                                                     <option disabled={p.status !== "pending" && !({ pending: ["processing", "rejected"], processing: ["completed", "rejected"] }[p.status] || []).includes("pending")} value="pending">Pending</option>
                                                     <option disabled={p.status !== "processing" && !({ pending: ["processing", "rejected"], processing: ["completed", "rejected"] }[p.status] || []).includes("processing")} value="processing">Processing</option>
-                                                    <option disabled={p.status !== "completed" && (p.status !== "processing" || (p.checkoutItems?.length > 0 && !p.isViewed))}
-                                                        value="completed">{p.checkoutItems?.length ? "Approve checkout" : "Completed"}</option>
+                                                    <option disabled={p.status !== "completed" && (p.status !== "processing" || Boolean(p.checkoutItems?.length && !p.isViewed))} value="completed">{p.checkoutItems?.length ? "Approved for checkout" : "Completed"}</option>
                                                     <option disabled={p.status !== "rejected" && !({ pending: ["processing", "rejected"], processing: ["completed", "rejected"] }[p.status] || []).includes("rejected")} value="rejected">Rejected</option>
                                                 </select>
-                                                {!p.checkoutItems?.length && ["completed", "rejected"].includes(p.status) && <button type="button" onClick={() => { setReopenTarget(p); setReopenReason(""); setDecisionError(""); }} className="mt-2 rounded-lg border px-3 py-2 text-sm">Reopen with reason</button>}
-                                                <div className="mt-1">{getStatusBadge(p.status)}</div>
+                                                <p role="status" className="text-xs text-primary-dark">{pending[p._id]}</p>
+                                                {errors[p._id] && <p role="alert" className="text-xs text-red-800">{errors[p._id]}</p>}
+                                                {!p.checkoutItems?.length && ["completed", "rejected"].includes(p.status) && <button type="button" disabled={Boolean(pending[p._id]) || reopenBusy} onClick={() => { setReopenTarget(p); setReopenReason(""); setRowError(p._id, ""); }} className="mt-2 rounded-lg border px-3 py-2 text-sm">Reopen with reason</button>}
+                                                {p.checkoutItems?.length ? <p className="mt-1 text-xs text-gray-600">{p.consumedOrder ? "Used in an order" : !p.isViewed && "Open the document before approving."}</p> : <div className="mt-1">{getStatusBadge(p.status)}</div>}
                                             </td>
                                             <td className="px-6 py-4 max-w-[200px] truncate text-xs">
-                                                {"Open document for notes"}
+                                                {p.checkoutItems?.length ? <ul className="space-y-1 whitespace-normal">
+                                                    {p.checkoutItems.map(item => <li key={`${item.product}:${item.variantId || ""}`}>{item.name}{item.variantName ? ` · ${item.variantName}` : ""} × {item.quantity}</li>)}
+                                                </ul> : p.notes || "-"}
                                             </td>
                                             <td className="px-6 py-4">
                                                 <div className="flex items-center justify-end gap-3">
-
-
+                                                    {!p.checkoutItems?.length && <><button
+                                                        disabled={Boolean(pending[p._id])}
+                                                        onClick={() => openDocument(p, "print")}
+                                                        className="text-gray-500 hover:text-gray-700 bg-gray-50 p-1.5 rounded cursor-pointer transition-colors"
+                                                        title="Print Prescription"
+                                                    >
+                                                        <Printer size={16} />
+                                                    </button>
                                                     <button
-                                                        onClick={() => handleViewImage(p)}
-                                                        disabled={viewingId === p._id}
+                                                        disabled={Boolean(pending[p._id])}
+                                                        onClick={() => openDocument(p, "download")}
+                                                        className="text-green-500 hover:text-green-700 bg-green-50 p-1.5 rounded cursor-pointer transition-colors"
+                                                        title="Download"
+                                                    >
+                                                        <Download size={16} />
+                                                    </button></>}
+                                                    <button
+                                                        disabled={Boolean(pending[p._id])}
+                                                        onClick={() => openDocument(p)}
                                                         className="text-blue-500 hover:text-primary-dark bg-primary-pale p-1.5 rounded relative cursor-pointer transition-colors"
                                                         title="View Image"
                                                     >
                                                         {!p.isViewed && (
                                                             <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-red-500 rounded-full animate-pulse border border-white"></span>
                                                         )}
-                                                        {viewingId === p._id ? <Loader size={16} className="animate-spin" aria-label="Loading document" /> : <Eye size={16} />}
+                                                        <Eye size={16} />
                                                     </button>
-                                                    <button
+                                                    {isAdmin && <button
+                                                        disabled={Boolean(pending[p._id])}
                                                         onClick={() => handleDelete(p._id)}
                                                         className="text-red-500 hover:text-red-700 bg-red-50 p-1.5 rounded cursor-pointer transition-colors"
                                                         title="Delete"
                                                     >
                                                         <Trash2 size={16} />
-                                                    </button>
+                                                    </button>}
                                                 </div>
                                             </td>
                                         </tr>
@@ -451,8 +481,7 @@ const PrescriptionsList = () => {
                         </table>
                     </div>
                 </div>}
-
-            <Pagination currentPage={page} totalPages={prescriptionsData?.pagination?.totalPages} onPageChange={setPage} />
+            <Pagination compact currentPage={prescriptionsData?.pagination?.page} totalPages={prescriptionsData?.pagination?.totalPages} onPageChange={setPage} />
 
             {/* Image Modal with Print Toolbar */}
             {selectedImage && (
@@ -460,14 +489,14 @@ const PrescriptionsList = () => {
                     {/* Top Action Bar */}
                     <div className="absolute top-5 right-6 flex items-center gap-4 z-10">
                         <button
-                            onClick={() => handlePrint({ ...openedPrescription, image: selectedImage })}
+                            onClick={() => handlePrint(selectedImage)}
                             className="flex items-center gap-1.5 px-3 py-1.5 bg-white/15 hover:bg-white/25 text-white rounded-lg text-xs font-semibold backdrop-blur transition-all cursor-pointer"
                             title="Print Prescription"
                         >
                             <Printer size={15} /> Print
                         </button>
                         <button
-                            onClick={() => handleDownload(selectedImage)}
+                            onClick={() => handleDownload(selectedImage.url)}
                             className="flex items-center gap-1.5 px-3 py-1.5 bg-white/15 hover:bg-white/25 text-white rounded-lg text-xs font-semibold backdrop-blur transition-all cursor-pointer"
                             title="Download Image"
                         >
@@ -482,18 +511,12 @@ const PrescriptionsList = () => {
                         </button>
                     </div>
 
-                    <div className="flex max-h-[85vh] max-w-4xl flex-col items-center overflow-auto p-2">
+                    <div className="max-w-4xl max-h-[85vh] p-2 flex items-center justify-center">
                         <img
-                            src={getImageUrl(selectedImage)}
+                            src={selectedImage.url}
                             alt="Prescription Preview"
-                            className="max-h-[70vh] max-w-full shrink-0 rounded-xl bg-white object-contain shadow-2xl"
+                            className="max-w-full max-h-[80vh] object-contain rounded-xl shadow-2xl bg-white"
                         />
-                        {openedPrescription?.checkoutItems?.length > 0 && <ul aria-label="Checkout items"
-                            className="mt-3 w-full space-y-1 rounded-xl bg-white p-3 text-sm text-gray-900">
-                            {openedPrescription.checkoutItems.map(item => <li key={item.product + ":" + (item.variantId || "")}>
-                                {item.name}{item.variantName && " · " + item.variantName} × {item.quantity}
-                            </li>)}
-                        </ul>}
                     </div>
                 </div>
             )}

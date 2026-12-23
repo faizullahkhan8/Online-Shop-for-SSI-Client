@@ -33,6 +33,8 @@ const bundle = await build({
                 const radiusInput = panel("shipping").findAllByType("input").find(node => node.props.min === "0.01");
                 const defaultRadius = radiusInput.props.value === 3;
                 await act(async () => { radiusInput.props.onChange({ target: { value: "5" } }); });
+                const cities = panel("shipping").findAllByType("input").find(node => node.props.name === "freeDeliveryCities");
+                await act(async () => { cities.props.onChange({ target: { value: "Bannu, Bannu, Domel " } }); });
                 const radiusPreview = renderer.root.findAllByType("div").some(node => node.props["data-map-radius"] === 5);
                 await act(async () => { tabs()[2].props.onClick(); });
                 const add = panel("payments").findAllByType("button").find(node => node.children.some(child => typeof child === "string" && child.trim() === "Add Method"));
@@ -42,18 +44,19 @@ const bundle = await build({
                 let prevented = false;
                 const event = key => ({ key, preventDefault: () => { prevented = true; }, currentTarget: { parentElement: { querySelectorAll: () => tabs().map((_, index) => ({ focus: () => { focused = index; } })) } } });
                 await act(async () => { tabs()[2].props.onKeyDown(event("End")); });
-                const endSelected = tabs()[3].props["aria-selected"] && focused === 3;
-                await act(async () => { tabs()[3].props.onKeyDown(event("ArrowRight")); });
+                const lastTab = tabs().length - 1;
+                const endSelected = tabs()[lastTab].props["aria-selected"] && focused === lastTab;
+                await act(async () => { tabs()[lastTab].props.onKeyDown(event("ArrowRight")); });
                 const wrapped = tabs()[0].props["aria-selected"] && focused === 0;
                 await act(async () => { tabs()[0].props.onKeyDown(event("ArrowLeft")); });
-                const reverseWrapped = tabs()[3].props["aria-selected"];
-                await act(async () => { tabs()[3].props.onKeyDown(event("Home")); });
+                const reverseWrapped = tabs()[lastTab].props["aria-selected"];
+                await act(async () => { tabs()[lastTab].props.onKeyDown(event("Home")); });
                 const homeSelected = tabs()[0].props["aria-selected"];
                 await act(async () => { renderer.root.findByType("form").props.onSubmit({ preventDefault() {} }); });
                 return { preserved: input("tax").props.value === 125 && input("shipping").props.value === 250,
                     defaultRadius, radiusPreview, singlePanel: renderer.root.findAllByType("div").filter(node => node.props.role === "tabpanel" && !node.props.hidden).length === 1,
                     endSelected, wrapped, reverseWrapped, homeSelected, prevented,
-                    saved: globalThis.settingsTestPayload.taxAmount === 125 && globalThis.settingsTestPayload.shippingFee === 250 && globalThis.settingsTestPayload.paymentMethods[0].title === "Bank Transfer" && globalThis.settingsTestPayload.advancedShipping.freeDeliveryEnabled && globalThis.settingsTestPayload.advancedShipping.freeDeliveryRadiusKm === 5 };
+                    saved: globalThis.settingsTestPayload.taxAmount === 125 && globalThis.settingsTestPayload.shippingFee === 250 && globalThis.settingsTestPayload.paymentMethods[0].title === "Bank Transfer" && globalThis.settingsTestPayload.advancedShipping.freeDeliveryEnabled && globalThis.settingsTestPayload.advancedShipping.freeDeliveryRadiusKm === 5 && globalThis.settingsTestPayload.advancedShipping.freeDeliveryCities.join(",") === "Bannu,Domel" };
             } finally { await act(async () => { renderer?.unmount(); }); delete globalThis.settingsTestPayload; }
         }
         export function render(path, state = "loaded") {
@@ -65,6 +68,7 @@ const bundle = await build({
     plugins: [{ name: "settings-render-boundaries", setup(plugin) {
         plugin.onResolve({ filter: /^(react|react-dom|react-test-renderer)(\/.*)?$/ }, args => ({ path: args.kind === "require-call" ? require.resolve(args.path) : pathToFileURL(require.resolve(args.path)).href, external: true }));
         plugin.onResolve({ filter: /hooks\/settings\.api$/ }, () => ({ path: "settings", namespace: "settings-test" }));
+        plugin.onResolve({ filter: /hooks\/smsTemplate\.api$/ }, () => ({ path: "sms", namespace: "settings-test" }));
         plugin.onResolve({ filter: /hooks\/homePage\.api$/ }, () => ({ path: "upload", namespace: "settings-test" }));
         plugin.onResolve({ filter: /LocationPicker\.jsx$/ }, () => ({ path: "map", namespace: "settings-test" }));
         plugin.onLoad({ filter: /.*/, namespace: "settings-test" }, args => ({ contents: args.path === "settings" ? `
@@ -73,7 +77,25 @@ const bundle = await build({
                 data });
             export const useUpdateSettings = () => ({ updateSettings(payload) { globalThis.settingsTestPayload = payload; }, loading: false });
             export const useSmsTools = () => ({ attempts: [], sendTest() {}, testing: false });
-        ` : args.path === "upload" ? "export const useUploadHomePageImage = () => ({ uploadImage() {}, loading: false });" : 'import { createElement } from "react"; export default function Map(props) { return createElement("div", { "data-map-radius": props.radiusKm }); }' }));
+            export const useEmailTemplatePreview = () => ({ saved: { data: { subject: "Verification", html: "<p>Sample OTP</p>" } }, draft: {} });
+            export const useNotificationSettings = (active) => ({
+                query: { data: active ? {
+                    revision: 1, workerEnabled: false, smsRecoveryEnabled: false,
+                    events: { REGISTRATION_OTP: { label: "Registration verification", security: true, variables: ["otp"], subject: "Verification", message: "Your code is {{otp}}" } },
+                    rules: { REGISTRATION_OTP: { mode: "single", steps: [{ channel: "email", sender: "security", subject: "", message: "" }] } },
+                    senders: [{ id: "security", from: "no-reply@zadapharmacy.com" }], smsProviders: [],
+                } : undefined },
+                save: {}, test: {},
+            });
+            export const useEmailSettings = (active) => ({
+                query: { data: active ? {
+                    revision: 0, connections: [], smtpHosts: ["smtp.hostinger.com"],
+                    senders: [{ id: "security", name: "Zada Pharmacy", from: "no-reply@zadapharmacy.com", connectionId: "", replyTo: "" }],
+                    routes: { security: "security", orders: "", support: "", promotions: "" },
+                } : undefined },
+                save: {}, test: {}, mailboxes: {},
+            });
+        ` : args.path === "sms" ? 'export const useSmsTemplates = active => ({ templates: active ? [{ _id: "sms-test", eventName: "ORDER_PLACED", isActive: true, messageTemplate: "Saved SMS example" }] : [], loading: false });' : args.path === "upload" ? "export const useUploadHomePageImage = () => ({ uploadImage() {}, loading: false });" : 'import { createElement } from "react"; export default function Map(props) { return createElement("div", { "data-map-radius": props.radiusKm }); }' }));
     } }],
     banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
 });
@@ -92,13 +114,13 @@ try {
 for (const path of ["/admin-dashboard/settings", "/admin-dashboard/settings/tax-shipping"]) {
     it(`renders ${path} with pricing, shipping and SMS controls after loading`, () => {
         const html = render(path);
-        assert.match(html, /Manage tax, shipping, payment methods and SMS services/);
+        assert.match(html, /Manage tax, shipping, payment methods and messaging/);
         assert.match(html, /SMS Service/);
         assert.match(html, /Save all settings/);
         assert.match(html, /Send test SMS/);
-        assert.equal((html.match(/role="tab"/g) || []).length, 4);
-        assert.equal((html.match(/role="tabpanel"/g) || []).length, 4);
-        assert.equal((html.match(/hidden=""/g) || []).length, 3);
+        assert.equal((html.match(/role="tab"/g) || []).length, 7);
+        assert.equal((html.match(/role="tabpanel"/g) || []).length, 7);
+        assert.equal((html.match(/role="tabpanel"[^>]*hidden=""/g) || []).length, 6);
     });
     it(`renders loading and API failure states for ${path}`, () => {
         assert.match(render(path, "loading"), /aria-busy="true"/);
@@ -110,6 +132,33 @@ it("opens the requested settings tab from a shared URL", () => {
     const html = render("/admin-dashboard/settings?tab=sms");
     assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>[\s\S]*?<span>SMS<\/span>/);
     assert.match(html, /role="tabpanel"[^>]*-panel-sms"[^>]*tabindex="0"/);
+});
+
+it("shows the email sender and test controls on the Email tab", () => {
+    const html = render("/admin-dashboard/settings?tab=email");
+    assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>[\s\S]*?<span>Email<\/span>/);
+    assert.match(html, /no-reply@zadapharmacy\.com/);
+    assert.match(html, /Send test email/);
+    assert.match(html, /No connected sender/);
+});
+
+it("shows notification rule delivery, the saved sender, and the worker state", () => {
+    const html = render("/admin-dashboard/settings?tab=notifications");
+    assert.match(html, /Registration verification/);
+    assert.match(html, /no-reply@zadapharmacy\.com/);
+    assert.match(html, /background worker is disabled/);
+    assert.match(html, /Save and apply rule/);
+});
+
+it("opens saved SMS templates and the sandboxed email preview from Settings", () => {
+    const sms = render("/admin-dashboard/settings?tab=templates&channel=sms");
+    assert.match(sms, /Saved SMS example/);
+    assert.match(sms, /Seed Defaults/);
+    const email = render("/admin-dashboard/settings?tab=templates&channel=email");
+    assert.match(email, /Email event/);
+    assert.match(email, /sandbox=""/);
+    assert.match(email, /Sample OTP/);
+    assert.match(email, /Save template/);
 });
 
 it("retains settings edits across tabs, saves all sections and supports keyboard navigation", async () => {

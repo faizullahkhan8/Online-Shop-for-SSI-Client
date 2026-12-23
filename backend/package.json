@@ -7,6 +7,7 @@
     "scripts": {
         "start": "node index.js",
         "dev": "node --watch index.js",
+        "dev:isolated": "node scripts/dev-isolated.mjs",
         "test": "node --test tests/*.test.js"
     },
     "keywords": [],
@@ -21,10 +22,13 @@
         "express": "^5.2.1",
         "express-async-handler": "^1.2.0",
         "form-data": "^4.0.5",
+        "hostinger-mail-api-sdk": "1.19.8",
+        "mongodb": "^6.0.0",
         "jsonwebtoken": "^9.0.3",
         "mongoose": "^9.1.6",
         "multer": "^2.0.2",
         "node-fetch": "^3.3.2",
+        "nodemailer": "10.3.1",
         "sanitize-html": "^2.18.1",
         "sharp": "^0.35.5",
         "socket.io": "^4.8.3"

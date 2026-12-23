@@ -2,10 +2,12 @@ import { FormField, FieldLabel, FieldControl } from "../../UI/FormField";
 import { useState, useEffect } from "react";
 import { useAddReview, useGetProductReviews } from "../../api/hooks/review.api.js";
 import StarRating from "../UI/StarRating.jsx";
+import Pagination from "../Pagination.jsx";
 import { MessageSquare, User, Calendar, Loader2 } from "lucide-react";
 
 const ProductReviews = ({ productId }) => {
-    const { reviews, loading: reviewsLoading } = useGetProductReviews(productId);
+    const [page, setPage] = useState(1);
+    const { reviews, pagination, loading: reviewsLoading } = useGetProductReviews(productId, { page });
     const { addReview, loading: addLoading } = useAddReview();
     const [rating, setRating] = useState(0);
     const [comment, setComment] = useState("");
@@ -132,6 +134,7 @@ const ProductReviews = ({ productId }) => {
                     )}
                 </div>
             </div>
+            {!reviewsLoading && <Pagination compact currentPage={pagination?.page} totalPages={pagination?.totalPages} onPageChange={setPage} />}
         </div>
     );
 };

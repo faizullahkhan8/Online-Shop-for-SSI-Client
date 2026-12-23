@@ -148,6 +148,7 @@ const AddOrderPage = () => {
         if (customerLoading) return;
         const finalItems = orderData.items.map((item) => ({
             ...item,
+            variantId: item.variantId || undefined,
             totalAmount:
                 (Number(item.price) || 0) * (Number(item.quantity) || 0),
         }));

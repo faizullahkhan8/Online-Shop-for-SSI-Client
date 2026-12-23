@@ -17,5 +17,5 @@ export const errorHandler = (err, req, res, next) => {
     if (status === 500) safeError("request_failed", err, requestId);
     const sessionError = status === 401 && err instanceof ErrorResponse && err.code === "SESSION_EXPIRED";
     if (sessionError) res.set("Cache-Control", "private, no-store");
-    return res.status(status).json({ success: false, message, requestId, ...(sessionError && { code: err.code }) });
+    return res.status(status).json({ success: false, message, requestId, ...(sessionError && { code: err.code }), ...(status < 500 && typeof err.field === "string" ? { field: err.field } : {}) });
 };

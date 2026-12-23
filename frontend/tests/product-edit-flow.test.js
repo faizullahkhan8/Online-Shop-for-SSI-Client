@@ -20,12 +20,16 @@ it("loads fresh edit data by ID, protects drafts, saves revisions and handles ro
             const makeProduct = (id, name, revision = 0) => ({ _id: id, name, revision, slug: "product", category: "000000000000000000000001", vendor: "", price: 100, lowStock: 5, stock: 10,
                 image: null, images: [], variants: [{ _id: "000000000000000000000020", name: "Pack", price: 100, stock: 10, lowStock: 5, imageIndex: 0, active: true }], details: [], badges: [] });
             const requests = [], saves = [];
-            let aborts = 0;
+            let aborts = 0, rejectSave, blockSave = true;
             globalThis.productEditTestGet = (url, options) => new Promise((resolve, reject) => {
                 requests.push({ url, resolve: product => resolve({ data: { success: true, product } }), reject });
                 options.signal.addEventListener("abort", () => { aborts++; reject(new Error("aborted")); }, { once: true });
             });
-            globalThis.productEditTestPatch = async (url, form) => { saves.push({ url, payload: JSON.parse(form.get("data")) }); return { data: { success: true } }; };
+            globalThis.productEditTestPatch = async (url, form) => {
+                saves.push({ url, payload: JSON.parse(form.get("data")) });
+                if (blockSave) return new Promise((_, reject) => { rejectSave = reject; });
+                return { data: { success: true } };
+            };
             const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity }, mutations: { retry: false } } });
             client.setQueryData(["products", "admin-edit", ids[0]], { product: makeProduct(ids[0], "Stale cached name") });
             let go, path, renderer;
@@ -52,8 +56,19 @@ it("loads fresh edit data by ID, protects drafts, saves revisions and handles ro
                 await act(async () => { await reload; });
                 const reloaded = field("name").props.value === "Reloaded name";
                 await act(async () => { field("name").props.onChange({ target: { id: "name", value: "Saved name" } }); });
+                const submit = () => renderer.root.findAllByType("form").at(-1).props.onSubmit({ preventDefault() {} });
+                let rejected;
+                await act(async () => { rejected = submit(); await submit(); await pause(); });
+                const locked = saves.length === 1 && renderer.root.findAllByProps({ role: "status" }).some(node => node.children.includes("Saving changes…"));
+                await act(async () => {
+                    rejectSave({ response: { status: 409, data: { message: "Product changed. Reload before saving" } } });
+                    await rejected;
+                });
+                const conflict = field("name").props.value === "Saved name" && renderer.root.findAllByProps({ role: "alert" }).some(node =>
+                    node.children.includes("Product changed. Reload before saving"));
+                blockSave = false;
                 await act(async () => { await renderer.root.findAllByType("form").at(-1).props.onSubmit({ preventDefault() {} }); await pause(); });
-                const saved = saves[0].url.endsWith(ids[0]) && saves[0].payload.name === "Saved name" && saves[0].payload.revision === 2 && !("stock" in saves[0].payload) && !("stock" in saves[0].payload.variants[0]) && path === "/admin-dashboard/products";
+                const saved = saves[1].url.endsWith(ids[0]) && saves[1].payload.name === "Saved name" && saves[1].payload.revision === 2 && !("stock" in saves[1].payload) && !("stock" in saves[1].payload.variants[0]) && path === "/admin-dashboard/products";
                 await act(async () => { go(editUrl(ids[1])); });
                 await act(async () => { go(editUrl(ids[2])); });
                 await settle(makeProduct(ids[2], "Third product"));
@@ -81,7 +96,7 @@ it("loads fresh edit data by ID, protects drafts, saves revisions and handles ro
                 await act(async () => { renderer.root.findAllByType("button").find(node => node.children.includes("Try again")).props.onClick(); });
                 await settle(makeProduct(ids[3], "Recovered product"));
                 const recovered = field("name").props.value === "Recovered product";
-                return { holdsCachedData, freshLoaded, draftPreserved, reloaded, saved, routeIsolation, addIsBlank, multiSelectVisible, imagesAppend, uploadLimitGuard, legacySafe, invalidSafe, errorSafe, recovered };
+                return { holdsCachedData, freshLoaded, draftPreserved, reloaded, locked, conflict, saved, routeIsolation, addIsBlank, multiSelectVisible, imagesAppend, uploadLimitGuard, legacySafe, invalidSafe, errorSafe, recovered };
             } finally { await act(async () => { renderer?.unmount(); }); client.clear(); delete globalThis.productEditTestGet; delete globalThis.productEditTestPatch; }
         }
     ` }, bundle: true, platform: "node", format: "esm", jsx: "automatic", write: false,
@@ -102,6 +117,6 @@ it("loads fresh edit data by ID, protects drafts, saves revisions and handles ro
     try {
         const file = join(dir, "editor.mjs"); await writeFile(file, output.outputFiles[0].text);
         const { exercise } = await import(pathToFileURL(file).href);
-        assert.deepEqual(await exercise(), { holdsCachedData: true, freshLoaded: true, draftPreserved: true, reloaded: true, saved: true, routeIsolation: true, addIsBlank: true, multiSelectVisible: true, imagesAppend: true, uploadLimitGuard: true, legacySafe: true, invalidSafe: true, errorSafe: true, recovered: true });
+        assert.deepEqual(await exercise(), { holdsCachedData: true, freshLoaded: true, draftPreserved: true, reloaded: true, locked: true, conflict: true, saved: true, routeIsolation: true, addIsBlank: true, multiSelectVisible: true, imagesAppend: true, uploadLimitGuard: true, legacySafe: true, invalidSafe: true, errorSafe: true, recovered: true });
     } finally { await rm(dir, { recursive: true, force: true }); }
 });

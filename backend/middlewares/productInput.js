@@ -11,6 +11,8 @@ export const validateProductInput = asyncHandler(async (req, res, next) => {
     const Product = getLocalProductModel();
     const current = req.params.id ? await Product.findById(req.params.id) : null;
     if (req.params.id && !current) throw new ErrorResponse("Product not found", 404);
+    if ((!current || data.requiresPrescription !== undefined) && typeof data.requiresPrescription !== "boolean")
+        throw new ErrorResponse("Choose whether this product requires a prescription", 400);
     const merged = { ...(current?.toObject() || {}), ...data };
     if (data.variants !== undefined && !Array.isArray(data.variants)) throw new ErrorResponse("Variants must be an array", 400);
     if (Array.isArray(data.variants)) {

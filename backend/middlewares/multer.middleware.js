@@ -1,3 +1,4 @@
+import { imageFolders } from "../config/imageFolders.js";
 import { uploadImageBatch } from "../services/imageUploads.js";
 import { safeError } from "../utils/safeLog.js";
 import { normalizeImage } from "../utils/safeImage.js";
@@ -107,14 +108,15 @@ export const handleOptionalBackgroundRemoval = async (req, res, next) => {
     }
 };
 
-export const imagekitUploadTo = (folder = "/products") => async (req, res, next) => {
+export const imagekitUploadTo = (folder = imageFolders.products) => async (req, res, next) => {
     const files = req.files || (req.file ? [req.file] : []);
     if (files.length === 0) {
         return next();
     }
 
     try {
-        const results = await uploadImageBatch(files, imagekit.files, folder);
+        const destination = folder.startsWith("/zadapharmacy/") ? folder : `/zadapharmacy/${folder.replace(/^\/+/, "")}`;
+        const results = await uploadImageBatch(files, imagekit.files, destination);
 
         req.uploadedImages = results.map((result) => ({
             fileId: result.fileId,
@@ -137,4 +139,25 @@ export const imagekitUploadTo = (folder = "/products") => async (req, res, next)
     }
 };
 
-export const imagekitUpload = imagekitUploadTo("/products");
+export const uploadPrivatePrescription = async (req, res, next) => {
+    if (!req.file || process.env.NODE_ENV !== "production") return next();
+    try {
+        const { fileId, filePath } = await imagekit.files.upload({
+            file: req.file.buffer.toString("base64"),
+            fileName: "prescription.webp",
+            folder: imageFolders.prescriptions,
+            useUniqueFileName: true,
+            isPrivateFile: true,
+        });
+        if (!fileId || !filePath?.startsWith("/zadapharmacy/prescriptions/")) {
+            throw new Error("Invalid private upload result");
+        }
+        req.image = { fileId, filePath };
+        next();
+    } catch (error) {
+        safeError("Private prescription upload failed", error);
+        next(new ErrorResponse("Prescription upload failed. Please retry.", 503));
+    }
+};
+
+export const imagekitUpload = imagekitUploadTo(imageFolders.products);

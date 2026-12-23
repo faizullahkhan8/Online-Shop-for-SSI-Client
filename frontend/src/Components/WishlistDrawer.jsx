@@ -1,4 +1,5 @@
 import { productPath, requiresProductRedirect } from "../utils/productPath";
+import { usePendingActions } from "../hooks/usePendingActions";
 import AnimatedDrawer from "./AnimatedDrawer";
 import { X, Heart, Trash2, ShoppingCart } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
@@ -13,20 +14,20 @@ const WishlistDrawer = ({ isOpen, onClose }) => {
     const navigate = useNavigate();
     const { data, loading, error } = useGetWishlist();
     const wishlistItems = data?.wishlist || [];
+    const { pending, run, isLocked } = usePendingActions();
     const { removeFromWishlist } = useRemoveFromWishlist();
 
 
     const handleRemoveItem = async (item) => {
-        try {
-            const id = item._id || item.id;
-            await removeFromWishlist(id);
-            toast.info("Removed from wishlist");
-        } catch {
-            toast.error("Failed to remove item");
-        }
+        const id = item._id || item.id;
+        await run(id, "Removing…", async () => {
+            const result = await removeFromWishlist(id);
+            if (result?.success) toast.info("Removed from wishlist");
+        });
     };
 
     const handleAddToCart = (item) => {
+        if (isLocked(item._id || item.id)) return;
         if ((item.variants || []).some(variant => variant.active !== false)) {
             onClose();
             const path = productPath(item);
@@ -92,11 +93,13 @@ const WishlistDrawer = ({ isOpen, onClose }) => {
                                 <div key={item._id || item.id} className="flex gap-4 p-3 bg-white border border-gray-100 rounded-xl hover:border-red-200 transition-colors group relative">
                                     <button
                                         aria-label={`Remove ${item.name} from wishlist`}
+                                        disabled={Boolean(pending[item._id || item.id])}
+                                        aria-busy={Boolean(pending[item._id || item.id])}
                                         onClick={() => handleRemoveItem(item)}
                                         className="absolute -top-2 -right-2 p-1.5 bg-white border border-gray-200 text-gray-400 hover:text-red-500 hover:border-red-200 hover:bg-red-50 rounded-full transition-all cursor-pointer shadow-sm opacity-100"
                                         title="Remove from Wishlist"
                                     >
-                                        <Trash2 size={12} />
+                                        {pending[item._id || item.id] ? <span role="status" className="text-xs">Removing…</span> : <Trash2 size={12} />}
                                     </button>
                                     <div className="w-16 h-16 bg-gray-50 rounded-lg overflow-hidden shrink-0 border border-gray-100 flex items-center justify-center p-1">
                                         {item.image ? (
@@ -123,6 +126,7 @@ const WishlistDrawer = ({ isOpen, onClose }) => {
                                             </span>
                                             <button
                                                 aria-label={`Add ${item.name} to cart`}
+                                                disabled={Boolean(pending[item._id || item.id])}
                                                 onClick={() => handleAddToCart(item)}
                                                 className="w-8 h-8 flex items-center justify-center bg-primary-pale text-primary-dark hover:bg-primary hover:text-white rounded-lg transition-colors cursor-pointer"
                                                 title="Add to Cart"

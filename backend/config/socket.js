@@ -8,6 +8,8 @@ let io = null;
 
 export const SOCKET_ROOMS = {
     ADMIN: "admin_room",
+    PHARMACY: "pharmacy_room",
+    FINANCE: "finance_room",
     getUserRoom: (userId) => `user_${userId}`,
 };
 
@@ -20,6 +22,7 @@ export const SOCKET_EVENTS = {
     // Server to Client
     ORDER_NEW: "order:new",
     ORDER_STATUS_UPDATED: "order:status_updated",
+    ORDER_RETURN_UPDATED: "order:return_updated",
     ORDER_CANCELLED: "order:cancelled",
 
     PRESCRIPTION_NEW: "prescription:new",
@@ -32,14 +35,22 @@ export const SOCKET_EVENTS = {
  * @param {import("http").Server} httpServer
  */
 export const initSocket = (httpServer) => {
+    const origins = allowedOrigins();
     io = new Server(httpServer, {
         cors: {
-            origin: allowedOrigins(),
+            origin: origins,
             methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
             credentials: true,
         },
         pingTimeout: 60000,
         pingInterval: 25000,
+    });
+
+    // CORS covers polling only. Check the origin on the initial request and on upgrades.
+    io.engine.use((req, _res, next) => {
+        const { origin, "sec-fetch-site": fetchSite } = req.headers;
+        const trusted = origin === undefined ? fetchSite !== "cross-site" : origins.includes(origin);
+        next(trusted ? undefined : new Error("Untrusted socket origin"));
     });
 
     const parseCookies = cookieParser();
@@ -72,6 +83,8 @@ export const initSocket = (httpServer) => {
         const userId = socket.data.userId;
         socket.join(SOCKET_ROOMS.getUserRoom(userId));
         if (socket.data.role === "admin") socket.join(SOCKET_ROOMS.ADMIN);
+        if (socket.data.role === "pharmacist") socket.join(SOCKET_ROOMS.PHARMACY);
+        if (socket.data.role === "finance") socket.join(SOCKET_ROOMS.FINANCE);
 
         const expiryTimer = setTimeout(() => socket.disconnect(true),
             Math.max(0, socket.data.expiresAt - Date.now()));
@@ -136,10 +149,15 @@ export const getIO = () => {
  */
 export const emitNewOrder = (order) => {
     if (!io) return;
-    io.to(SOCKET_ROOMS.ADMIN).emit(SOCKET_EVENTS.ORDER_NEW, {
-        order,
+    const summary = { _id: order._id, grandTotal: order.grandTotal };
+    const payload = {
+        order: summary,
         timestamp: new Date().toISOString(),
         message: `New Order #${order._id.toString().slice(-6).toUpperCase()} received!`,
+    };
+    io.to(SOCKET_ROOMS.FINANCE).emit(SOCKET_EVENTS.ORDER_NEW, payload);
+    io.to(SOCKET_ROOMS.ADMIN).emit(SOCKET_EVENTS.ORDER_NEW, {
+        ...payload, order: { ...summary, recipient: { name: order.recipient?.name } },
     });
 };
 
@@ -150,13 +168,13 @@ export const emitNewOrder = (order) => {
 export const emitOrderStatusUpdate = (order) => {
     if (!io) return;
     const payload = {
-        order,
+        order: { _id: order._id, status: order.status },
         timestamp: new Date().toISOString(),
         message: `Order #${order._id.toString().slice(-6).toUpperCase()} status updated to "${order.status}".`,
     };
 
     // Broadcast to Admins
-    io.to(SOCKET_ROOMS.ADMIN).emit(SOCKET_EVENTS.ORDER_STATUS_UPDATED, payload);
+    io.to([SOCKET_ROOMS.ADMIN, SOCKET_ROOMS.FINANCE]).emit(SOCKET_EVENTS.ORDER_STATUS_UPDATED, payload);
 
     // Broadcast to the specific customer
     if (order.userId) {
@@ -165,14 +183,21 @@ export const emitOrderStatusUpdate = (order) => {
     }
 };
 
+export function emitOrderReturnUpdate(order) {
+    const userId = order.userId?._id ?? order.userId;
+    const rooms = [SOCKET_ROOMS.ADMIN, SOCKET_ROOMS.FINANCE];
+    if (userId) rooms.push(SOCKET_ROOMS.getUserRoom(String(userId)));
+    io?.to(rooms).emit(SOCKET_EVENTS.ORDER_RETURN_UPDATED, { orderId: String(order._id) });
+}
+
 /**
  * Notify all admins of a new prescription upload
  * @param {Object} prescription
  */
 export const emitNewPrescription = (prescription) => {
     if (!io) return;
-    io.to(SOCKET_ROOMS.ADMIN).emit(SOCKET_EVENTS.PRESCRIPTION_NEW, {
-        prescription,
+    io.to([SOCKET_ROOMS.ADMIN, SOCKET_ROOMS.PHARMACY]).emit(SOCKET_EVENTS.PRESCRIPTION_NEW, {
+        prescription: { _id: prescription._id, name: prescription.name },
         timestamp: new Date().toISOString(),
         message: `New Prescription uploaded by ${prescription.name || "Customer"}!`,
     });
@@ -185,13 +210,13 @@ export const emitNewPrescription = (prescription) => {
 export const emitPrescriptionStatusUpdate = (prescription) => {
     if (!io) return;
     const payload = {
-        prescription,
+        prescription: { _id: prescription._id, status: prescription.status },
         timestamp: new Date().toISOString(),
         message: `Prescription status updated to "${prescription.status}".`,
     };
 
     // Broadcast to Admins
-    io.to(SOCKET_ROOMS.ADMIN).emit(SOCKET_EVENTS.PRESCRIPTION_STATUS_UPDATED, payload);
+    io.to([SOCKET_ROOMS.ADMIN, SOCKET_ROOMS.PHARMACY]).emit(SOCKET_EVENTS.PRESCRIPTION_STATUS_UPDATED, payload);
 
     // Broadcast to specific customer
     if (prescription.userId) {

@@ -10,7 +10,7 @@ import {
     Square,
     ShieldCheck
 } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useOutletContext } from "react-router-dom";
 import { useSelector, useDispatch } from "react-redux";
 import {
     removeFromCart,
@@ -24,7 +24,9 @@ import { toast } from "react-toastify";
 
 const CartPage = () => {
     const dispatch = useDispatch();
+    const proceedToCheckout = useOutletContext();
     const { items, selectedTotalAmount } = useSelector((state) => state.cart);
+    const isAuthenticated = useSelector((state) => state.auth.isAuthenticated);
 
     const handleRemove = (cartKey) => dispatch(removeFromCart({ cartKey }));
     const handleQuantityChange = (cartKey, qty, stock) => {
@@ -44,6 +46,9 @@ const CartPage = () => {
     };
 
     const selectedCount = items.filter((item) => item.selected).length;
+    const hasPrescriptionItems = items.some(item => item.selected && item.requiresPrescription);
+    const prescriptionLines = items.filter(item => item.selected && /^[0-9a-f]{24}$/i.test(item._id))
+        .map(item => ({ product: item._id, variantId: item.variantId || undefined, quantity: item.quantity }));
     const allSelected = items.length > 0 && items.every((item) => item.selected);
 
     return (
@@ -149,6 +154,7 @@ const CartPage = () => {
                                             <Link to={productPath(item)} reloadDocument={requiresProductRedirect(item)} className="font-black text-gray-900 text-lg sm:text-xl mb-1 line-clamp-2 hover:text-primary transition-colors leading-tight">
                                                 {item.name}
                                             </Link>
+                                            {item.requiresPrescription && <span className="block text-xs font-semibold text-primary-dark">Prescription required</span>}
                                         </div>
                                         {item.variantName && <p className="text-xs font-bold text-primary mt-1 mb-2">{item.variantName}</p>}
 
@@ -285,14 +291,18 @@ const CartPage = () => {
                                 </div>
                             </div>
 
-                            <Link
-                                to="/checkout"
+                            {isAuthenticated && hasPrescriptionItems && prescriptionLines.length > 0 && <Link to="/upload-prescription"
+                                state={{ prescriptionLines, fromCart: true }}
+                                className="mb-3 block text-sm font-semibold text-primary-dark underline">Upload prescription</Link>}
+                            <button
+                                type="button"
+                                disabled={selectedCount === 0}
                                 className={`group flex items-center justify-center gap-2 w-full py-4 rounded-2xl text-base font-black transition-all duration-300 shadow-md ${
                                     selectedCount === 0
                                         ? "bg-gray-100 text-gray-400 cursor-not-allowed shadow-none"
                                         : "bg-primary text-white hover:bg-primary-dark hover:shadow-xl hover:-translate-y-1"
                                 }`}
-                                onClick={(e) => selectedCount === 0 && e.preventDefault()}
+                                onClick={proceedToCheckout}
                             >
                                 Proceed to Checkout
                                 {selectedCount > 0 && (
@@ -300,7 +310,7 @@ const CartPage = () => {
                                         {selectedCount}
                                     </span>
                                 )}
-                            </Link>
+                            </button>
 
                             <div className="mt-6 flex items-center justify-center gap-2 text-xs font-bold text-gray-400 bg-gray-50 py-2 rounded-xl">
                                 <ShieldCheck size={16} className="text-primary" />

@@ -26,6 +26,7 @@ const reviewSchema = new Schema(
             type: String,
             required: true,
         },
+        verifiedPurchase: { type: Boolean, default: false },
     },
     {
         timestamps: true,
@@ -35,6 +36,6 @@ const reviewSchema = new Schema(
 // Prevent multiple reviews from the same user for the same product
 reviewSchema.index({ user: 1, product: 1 }, { unique: true });
 
-reviewSchema.index({ product: 1 });
+reviewSchema.index({ product: 1, createdAt: -1, _id: -1 });
 
 export default reviewSchema;

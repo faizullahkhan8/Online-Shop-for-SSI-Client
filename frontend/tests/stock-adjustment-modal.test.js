@@ -51,6 +51,7 @@ it("previews safe stock changes, guards double submits and preserves request ide
         }
         export async function integration() {
             globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+            globalThis.stockTestRole = "inventory";
             const previousDocument = globalThis.document;
             globalThis.document = { body: {} };
             let inventory = { _id: "000000000000000000000010", name: "Listed product", price: 100, stock: 10, revision: 1, variants: [], images: [] };
@@ -67,6 +68,8 @@ it("previews safe stock changes, guards double submits and preserves request ide
                 await act(async () => { renderer = create(<QueryClientProvider client={client}><MemoryRouter><ProductsList /></MemoryRouter></QueryClientProvider>); });
                 await act(async () => { await pause(); });
                 const action = renderer.root.findAllByType("button").find(node => node.props["aria-label"] === "Adjust stock for Listed product");
+                const restrictedActions = !renderer.root.findAllByType("a").some(node => node.props.href?.endsWith("/edit")) &&
+                    !renderer.root.findAllByType("button").some(node => node.props["aria-label"] === "Archive product");
                 await act(async () => { action.props.onClick(); });
                 await act(async () => { await pause(); });
                 const dialog = renderer.root.findAllByType("div").find(node => node.props.role === "dialog");
@@ -79,8 +82,8 @@ it("previews safe stock changes, guards double submits and preserves request ide
                 const closesOnSuccess = renderer.root.findAllByType("div").every(node => node.props.role !== "dialog");
                 const updatedList = renderer.root.findAllByType("td").some(node => node.findAllByType("span").some(span => span.children.join("") === "20"));
                 const correctPost = posted.url.endsWith("/stock-adjustments") && posted.body.delta === 5 && posted.body.expectedRevision === 1;
-                return { opensFresh, closesOnSuccess, updatedList, correctPost };
-            } finally { await act(async () => { renderer?.unmount(); }); client.clear(); globalThis.document = previousDocument; delete globalThis.stockTestGet; delete globalThis.stockTestPost; }
+                return { opensFresh, closesOnSuccess, updatedList, correctPost, restrictedActions };
+            } finally { await act(async () => { renderer?.unmount(); }); client.clear(); globalThis.document = previousDocument; delete globalThis.stockTestGet; delete globalThis.stockTestPost; delete globalThis.stockTestRole; }
         }
         export async function exercise() {
             globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -159,9 +162,11 @@ it("previews safe stock changes, guards double submits and preserves request ide
             plugin.onResolve({ filter: /^framer-motion$/ }, () => ({ path: "motion", namespace: "stock-mock" }));
             plugin.onResolve({ filter: /hooks\/useDialog$/ }, () => ({ path: "dialog", namespace: "stock-mock" }));
             plugin.onResolve({ filter: /^react-toastify$/ }, () => ({ path: "toast", namespace: "stock-mock" }));
+            plugin.onResolve({ filter: /^react-redux$/ }, () => ({ path: "redux", namespace: "stock-mock" }));
             plugin.onLoad({ filter: /.*/, namespace: "stock-mock" }, args => ({ loader: "jsx", contents: args.path === "portal" ? 'export const createPortal = children => children;'
                 : args.path === "dialog" ? 'export const useDialog = () => {};'
                 : args.path === "toast" ? 'export const toast = { success() {}, error() {} };'
+                : args.path === "redux" ? 'export const useSelector = selector => selector({ auth: { user: { role: globalThis.stockTestRole || "admin" } } });'
                 : 'import { forwardRef } from "react"; const Div = forwardRef(function Div({ children, ...props }, ref) { return <div {...props} ref={ref}>{children}</div>; }); export const motion = { div: Div }; export const AnimatePresence = ({ children }) => children; export const useReducedMotion = () => false;' }));
             plugin.onResolve({ filter: /^(react|react-dom|react-test-renderer)(\/.*)?$/ }, args => ({ path: args.kind === "require-call" ? require.resolve(args.path) : pathToFileURL(require.resolve(args.path)).href, external: true }));
             plugin.onResolve({ filter: /apiClient$/ }, () => ({ path: "api", namespace: "stock-test" }));

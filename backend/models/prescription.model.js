@@ -24,11 +24,11 @@ const prescriptionSchema = new Schema(
         },
         image: {
             type: String,
-            required() { return !this.checkoutItems?.length; },
+            select: false,
         },
         imagekitFileId: {
             type: String,
-            required() { return !this.checkoutItems?.length; },
+            select: false,
         },
         checkoutSignature: { type: String, select: false },
         checkoutActive: { type: Boolean, select: false },
@@ -53,10 +53,25 @@ const prescriptionSchema = new Schema(
     },
     {
         timestamps: true,
+        toJSON: {
+            transform(_document, data) {
+                delete data.privateImage;
+                delete data.image;
+                delete data.imagekitFileId;
+            },
+        },
     }
 );
 
+prescriptionSchema.pre("validate", function () {
+    if (this.isNew && !this.privateImage?.length && !(this.image && this.imagekitFileId)) {
+        this.invalidate("privateImage", "A prescription document is required");
+    }
+});
+
 prescriptionSchema.index({ userId: 1, checkoutSignature: 1, status: 1, consumedOrder: 1 });
+prescriptionSchema.index({ createdAt: -1, _id: -1 });
+prescriptionSchema.index({ userId: 1, createdAt: -1, _id: -1 });
 prescriptionSchema.index({ userId: 1, checkoutSignature: 1, checkoutActive: 1 }, {
     unique: true, partialFilterExpression: { checkoutActive: true },
 });

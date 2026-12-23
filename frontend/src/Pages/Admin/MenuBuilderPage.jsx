@@ -1,4 +1,5 @@
 import { categoryPath } from "../../utils/categoryPath.js";
+import { usePendingActions } from "../../hooks/usePendingActions";
 import { PageLoading } from "../../Components/UI/PageLoading";
 import { QueryError } from "../../UI/QueryState";
 import { FormField, FieldLabel, FieldControl } from "../../UI/FormField";
@@ -27,7 +28,6 @@ import {
 } from "lucide-react";
 import { useGetAllCategories } from "../../api/hooks/category.api";
 import { useCollections } from "../../api/hooks/collection.api";
-import { usePendingActions } from "../../hooks/usePendingActions";
 
 const linkTypes = [
     { type: "CATEGORY", label: "Product Category", icon: FolderTree },

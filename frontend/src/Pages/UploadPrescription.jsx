@@ -1,10 +1,12 @@
+import { usePendingActions } from "../hooks/usePendingActions";
 import { useSavedUser } from "../hooks/useSavedUser.js";
 import { useAddressLookup } from "../hooks/useAddressLookup.js";
 import { validPosition, samePosition, addressFields } from "../utils/location.js";
 import { FormField, FieldLabel, FieldControl } from "../UI/FormField";
 import { useState, useEffect, useRef } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { useUploadPrescription } from "../api/hooks/prescription.api.js";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import { uploadCheckoutPrescription, useUploadPrescription } from "../api/hooks/prescription.api.js";
 import { toast } from "react-toastify";
 import {
     ChevronRight,
@@ -24,11 +26,58 @@ import LocationPicker from "../Components/LocationPicker.jsx";
 import { useUpdateUser } from "../api/hooks/user.api";
 import { loginSuccess } from "../store/slices/authSlice";
 
-const UploadPrescription = () => {
+function CheckoutPrescriptionUpload({ items, returnTo }) {
+    const user = useSavedUser();
+    const navigate = useNavigate();
+    const queryClient = useQueryClient();
+    const { pending, run } = usePendingActions();
+    const [error, setError] = useState("");
+    const submit = event => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        form.set("items", JSON.stringify(items));
+        return run("upload", "Uploading prescription…", async () => {
+            setError("");
+            try {
+                const result = await uploadCheckoutPrescription(form);
+                queryClient.setQueryData(["prescriptions", "checkout", user._id, items], result);
+                queryClient.invalidateQueries({ queryKey: ["prescriptions", "checkout"] });
+                toast.success("Prescription submitted for pharmacy review.");
+                navigate(returnTo, { replace: true });
+            } catch (requestError) {
+                setError(requestError.response?.data?.message || "Could not confirm the upload. Check your prescription status in checkout before retrying.");
+            }
+        });
+    };
+    return <section className="site-shell py-8">
+        <div className="mx-auto max-w-xl space-y-4 rounded-2xl border bg-white p-5 sm:p-7">
+            <Link to={user ? returnTo : "/cart"} className="text-sm font-semibold text-primary-dark underline">{user && returnTo === "/checkout" ? "Back to checkout" : "Back to cart"}</Link>
+            <h1 className="text-2xl font-bold">Upload prescription for checkout</h1>
+            <p className="text-sm text-gray-700">The pharmacy will review the prescription for the products and quantities in your checkout.</p>
+            {user ? <form className="space-y-4" onSubmit={submit}>
+                <label className="block text-sm font-semibold">Prescription image
+                    <input required type="file" name="image" accept="image/jpeg,image/png,image/webp" disabled={Boolean(pending.upload)}
+                        className="mt-2 block w-full rounded-lg border p-3 text-sm" />
+                </label>
+                <p className="text-xs text-gray-600">JPEG, PNG or WebP, up to 5 MB.</p>
+                {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
+                <button type="submit" disabled={Boolean(pending.upload)} className="min-h-11 rounded-lg bg-primary-dark px-4 text-sm font-semibold text-white disabled:opacity-60">
+                    {pending.upload || "Submit for review"}
+                </button>
+            </form> : <p role="status" className="text-sm">Sign in from your cart to upload a prescription for checkout.</p>}
+        </div>
+    </section>;
+}
+
+const GeneralPrescriptionUpload = () => {
     const [imagePreview, setImagePreview] = useState(null);
     const [file, setFile] = useState(null);
 
-    const { uploadPrescription, loading } = useUploadPrescription();
+    const { uploadPrescription } = useUploadPrescription();
+    const { pending, run, isLocked } = usePendingActions();
+    const stage = pending.prescription;
+    const loading = Boolean(stage);
+    const [submissionError, setSubmissionError] = useState("");
     const { updateUser } = useUpdateUser();
     const navigate = useNavigate();
     const dispatch = useDispatch();
@@ -94,9 +143,10 @@ const UploadPrescription = () => {
 
     const [uploadProgress, setUploadProgress] = useState(0);
 
-    const processPrescription = async (formData, savePermanently) => {
+    const processPrescription = (formData, savePermanently) => run("prescription", savePermanently ? "Saving address…" : "Uploading prescription…", async setStage => {
+        setSubmissionError("");
         try {
-            setUploadProgress(1); // Start progress
+            setUploadProgress(0);
             if (savePermanently && user) {
                 const updatedUser = {
                     ...user,
@@ -114,31 +164,37 @@ const UploadPrescription = () => {
                 const updateFormData = new FormData();
                 updateFormData.append("data", JSON.stringify(updatedUser));
                 const res = await updateUser({ userId: user._id, user: updateFormData });
-                if (!res?.success || !res?.user) { setUploadProgress(0); return; }
+                if (!res?.success || !res?.user) {
+                    setSubmissionError("Address could not be saved. Try again or use it just for this request.");
+                    return;
+                }
                 dispatch(loginSuccess(res.user));
             }
 
-            const response = await uploadPrescription(formData, (progressEvent) => {
-                const percentCompleted = Math.round((progressEvent.loaded * 100) / progressEvent.total);
-                setUploadProgress(percentCompleted);
+            setStage("Uploading prescription…");
+            const response = await uploadPrescription(formData, ({ loaded, total }) => {
+                if (!Number.isFinite(total) || total <= 0) return;
+                const percent = Math.min(100, Math.round((loaded * 100) / total));
+                setUploadProgress(percent);
+                if (percent === 100) setStage("Submitting prescription…");
             });
 
             if (response?.success) {
+                setShowAddressPrompt(false);
                 toast.success("Prescription submitted successfully!");
                 navigate("/");
-            } else { setUploadProgress(0); }
-        } catch (error) {
-            toast.error(error.response?.data?.message || "Failed to submit prescription.");
-            setUploadProgress(0);
-        } finally {
-            setShowAddressPrompt(false);
-            if (uploadProgress === 100) {
-                setTimeout(() => setUploadProgress(0), 1000);
+            } else {
+                setSubmissionError("Submission could not be confirmed. Contact the pharmacy before submitting again.");
             }
+        } catch (error) {
+            setSubmissionError(error.response?.data?.message || "Submission could not be confirmed. Contact the pharmacy before submitting again.");
+        } finally {
+            setUploadProgress(0);
         }
-    };
+    });
 
     const handlePlaceOrder = async () => {
+        if (isLocked("prescription") || showAddressPrompt) return;
         if (!file) {
             toast.error("Please upload a prescription image.");
             return;
@@ -367,12 +423,8 @@ const UploadPrescription = () => {
                                     <div className="relative z-10 flex items-center gap-2">
                                         {loading ? (
                                             <>
-                                                <Loader size={18} className="animate-spin" />
-                                                {uploadProgress > 0 && uploadProgress < 100
-                                                    ? `Uploading ${uploadProgress}%`
-                                                    : uploadProgress === 100
-                                                        ? "Processing..."
-                                                        : "Starting..."}
+                                                <Loader size={18} className="motion-safe:animate-spin" />
+                                                {uploadProgress > 0 && uploadProgress < 100 ? `Uploading ${uploadProgress}%` : stage}
                                             </>
                                         ) : (
                                             "Submit Prescription"
@@ -392,6 +444,8 @@ const UploadPrescription = () => {
             </div>
 
             {/* Address Prompt Modal */}
+            <p role="status" className="sr-only">{stage}</p>
+            {!showAddressPrompt && submissionError && <p role="alert" className="site-shell pb-4 text-sm text-red-800">{submissionError}</p>}
             {showAddressPrompt && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
                     <div className="bg-white rounded-3xl p-6 md:p-8 max-w-md w-full shadow-2xl animate-in fade-in zoom-in duration-200">
@@ -402,6 +456,7 @@ const UploadPrescription = () => {
                         <p className="text-sm font-bold text-gray-500 mb-8">
                             You've entered a delivery address that is different from your saved profile. Would you like to save this new address permanently?
                         </p>
+                        {submissionError && <p role="alert" className="mb-3 text-sm text-red-800">{submissionError}</p>}
                         <div className="flex flex-col gap-3">
                             <button
                                 onClick={() => processPrescription(pendingFormData, true)}
@@ -418,10 +473,8 @@ const UploadPrescription = () => {
                                 <div className="relative z-10 flex items-center justify-center gap-2">
                                     {loading ? (
                                         <>
-                                            <Loader size={18} className="animate-spin" />
-                                            {uploadProgress > 0 && uploadProgress < 100
-                                                ? `Uploading ${uploadProgress}%`
-                                                : "Processing..."}
+                                            <Loader size={18} className="motion-safe:animate-spin" />
+                                            {uploadProgress > 0 && uploadProgress < 100 ? `Uploading ${uploadProgress}%` : stage}
                                         </>
                                     ) : (
                                         "Save Permanently & Submit"
@@ -437,6 +490,7 @@ const UploadPrescription = () => {
                             </button>
                             <button
                                 onClick={() => setShowAddressPrompt(false)}
+                                disabled={loading}
                                 className="w-full bg-transparent text-gray-400 py-2 mt-2 rounded-xl text-xs font-bold uppercase tracking-widest hover:text-gray-600 transition-all cursor-pointer"
                             >
                                 Cancel
@@ -449,4 +503,9 @@ const UploadPrescription = () => {
     );
 };
 
-export default UploadPrescription;
+export default function UploadPrescription() {
+    const { state } = useLocation();
+    return Array.isArray(state?.prescriptionLines) && state.prescriptionLines.length
+        ? <CheckoutPrescriptionUpload items={state.prescriptionLines} returnTo={state.fromCart ? "/cart" : "/checkout"} />
+        : <GeneralPrescriptionUpload />;
+}

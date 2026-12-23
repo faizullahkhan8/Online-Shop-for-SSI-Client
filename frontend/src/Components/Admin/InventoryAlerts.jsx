@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { AlertTriangle, ArrowRight, ChevronDown, ChevronUp, CircleCheck, Package, PackageX } from "lucide-react";
 import { Link } from "react-router-dom";
-import { getImageUrl, handleImageError } from "../../utils/imageHelper";
+import { getSizedImage, handleImageError } from "../../utils/imageHelper";
 
 const pageSize = 5;
 const focusStyle = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-dark";
@@ -28,7 +28,7 @@ function StockRow({ item, group }) {
         <li className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-3 sm:px-4">
             <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-3">
                 <img
-                    src={getImageUrl(item.image, "product")}
+                    {...getSizedImage(item.image, "product", [48, 96], "40px")}
                     alt=""
                     width={40}
                     height={40}

@@ -1,4 +1,3 @@
-import { assertPrescriptionClassified, consumeCheckoutPrescription } from "../services/checkoutPrescription.js";
 import { readView, readPage, pagination } from "../utils/readRepresentation.js";
 import { postFullPayment } from "../services/paymentPosting.js";
 import { prepareBusinessRecords, recordEvent, recordMovement } from "../services/businessRecords.js";
@@ -7,6 +6,7 @@ import { profileAddresses } from "../utils/profileAddresses.js";
 import { safeError } from "../utils/safeLog.js";
 import { checkoutKey, replayOrder } from "../utils/checkoutKey.js";
 import { changeOrder } from "../services/orderLifecycle.js";
+import { assertPrescriptionClassified, checkoutQuantities, consumeCheckoutPrescription } from "../services/checkoutPrescription.js";
 import expressAsyncHandler from "express-async-handler";
 import {
     getLocalOrderModel,
@@ -16,8 +16,17 @@ import {
 } from "../config/localDb.js";
 import { ErrorResponse } from "../utils/ErrorResponse.js";
 import { getEffectivePrice } from "../utils/promotionHelper.js";
-import { emitNewOrder, emitOrderStatusUpdate } from "../config/socket.js";
+import { emitNewOrder, emitOrderStatusUpdate, emitOrderReturnUpdate } from "../config/socket.js";
+import { refundTracking, returnListEntry, returnSummaryFields } from "../services/returnProgress.js";
 import { calculateOrderCharges, customerPaymentMethod, money, nonNegativeAmount } from "../utils/orderPricing.js";
+import { findListPage, statusFilter } from "../utils/listPage.js";
+
+const financeOrderFields = "_id createdAt status grandTotal originalGrandTotal currency taxAmount shippingFee payment.method payment.ispaid payment.reference payment.paidAt payment.paidAmount refundDue refunds._id refunds.amount refunds.reference refunds.recordedAt refunds.returnRequestId returnRequests._id returnRequests.status returnRequests.refundAmount";
+
+function orderWithRefundTracking(order) {
+    const { returnRequests, ...financeView } = order;
+    return { ...financeView, refundTracking: refundTracking({ ...financeView, returnRequests }) };
+}
 
 export const getUnreadOrdersCount = expressAsyncHandler(async (req, res, next) => {
     const OrderModel = getLocalOrderModel();
@@ -94,22 +103,7 @@ export const placeOrder = expressAsyncHandler(async (req, res, next) => {
             throw new ErrorResponse("Create a pending order before cancelling it", 400);
         }
 
-        const quantities = new Map();
-        for (const item of items) {
-            if (!item || !/^[0-9a-fA-F]{24}$/.test(String(item.product))) {
-                throw new ErrorResponse("Invalid product ID", 400);
-            }
-            const quantity = Number(item.quantity);
-            if (!["number", "string"].includes(typeof item.quantity) ||
-                !Number.isSafeInteger(quantity) || quantity <= 0) {
-                throw new ErrorResponse("Item quantity must be a positive integer", 400);
-            }
-            if (item.variantId != null && !/^[0-9a-fA-F]{24}$/.test(String(item.variantId))) throw new ErrorResponse("Invalid variant ID", 400);
-            const id = String(item.product).toLowerCase() + (item.variantId ? `:${String(item.variantId).toLowerCase()}` : "");
-            const combined = (quantities.get(id) || 0) + quantity;
-            if (!Number.isSafeInteger(combined)) throw new ErrorResponse("Invalid quantity", 400);
-            quantities.set(id, combined);
-        }
+        const quantities = checkoutQuantities(items);
 
         // The conditional stock updates and order insert commit or roll back together.
         // Deployment must use a MongoDB replica set or sharded cluster.
@@ -123,7 +117,7 @@ export const placeOrder = expressAsyncHandler(async (req, res, next) => {
             const normalizedItems = [];
             const restrictedItems = [];
             // A stable ordering also reduces contention for multi-product orders.
-            for (const [lineKey, quantity] of [...quantities].sort()) {
+            for (const [lineKey, quantity] of quantities) {
                 const [productId, variantId] = lineKey.split(":");
                 const product = await ProductModel.findById(productId).session(session);
                 if (!product || product.isArchived) throw new ErrorResponse("Product not found", 404);
@@ -143,7 +137,7 @@ export const placeOrder = expressAsyncHandler(async (req, res, next) => {
                 const { price } = await getEffectivePrice(product._id, basePrice, { session });
                 nonNegativeAmount(price, "Product price");
                 const unitPrice = money(price);
-                normalizedItems.push({ product: productId, snapshotSource: "checkout", name: product.name, sku: selectedVariant?.sku || "", packSize: product.packSize || "", image: product.image || "", variantId: selectedVariant?._id,
+                normalizedItems.push({ product: productId, snapshotSource: "checkout", requiresPrescription: product.requiresPrescription, name: product.name, sku: selectedVariant?.sku || "", packSize: product.packSize || "", image: product.image || "", variantId: selectedVariant?._id,
                     variantName: selectedVariant?.name || "", variantSku: selectedVariant?.sku || "", usesSharedStock,
                     quantity, price: unitPrice, originalPrice: money(basePrice), totalAmount: money(unitPrice * quantity) });
             }
@@ -163,7 +157,7 @@ export const placeOrder = expressAsyncHandler(async (req, res, next) => {
             nonNegativeAmount(grandTotal, "Order total");
             const candidate = new OrderModel({ ...identity, businessMigrationVersion: 1, pricingVersion: "unit-rounded-v1", userId: orderUserId, items: normalizedItems,
                 ...charges, recipient, payment: { method, ispaid: isAdmin ? (payment.ispaid ?? false) : false },
-                status, grandTotal, originalGrandTotal: grandTotal });
+                status, deliveredAt: status === "delivered" ? new Date() : undefined, grandTotal, originalGrandTotal: grandTotal });
             if (isAdmin && restrictedItems.length && !userId) throw new ErrorResponse("Select the customer whose prescription was approved.", 409);
             candidate.prescriptionId = await consumeCheckoutPrescription(session, orderUserId, restrictedItems, candidate._id);
             candidate.history.push({ action: "placed", actor: req.user._id, at: new Date(), to: status });
@@ -186,7 +180,7 @@ export const placeOrder = expressAsyncHandler(async (req, res, next) => {
             }
             await candidate.save({ session });
             await recordEvent(session, { key: `order:${candidate._id}:placed`, aggregate: "order", recordId: candidate._id, action: "placed", actor: req.user._id, details: { total: grandTotal, currency: candidate.currency, taxAmount: charges.taxAmount, shippingFee: charges.shippingFee, shippingMethod: charges.shippingMethod } });
-            await enqueueNotification(session, { key: `order:${candidate._id}:placed`, sourceType: "order", sourceId: candidate._id, eventName: "ORDER_PLACED", phone: recipient.phone, payload: { name: recipient.name, orderId: String(candidate._id), amount: grandTotal } });
+            await enqueueNotification(session, { key: `order:${candidate._id}:placed`, sourceType: "order", sourceId: candidate._id, eventName: "ORDER_PLACED", phone: recipient.phone, userId: candidate.userId, payload: { name: recipient.name, orderId: String(candidate._id), amount: grandTotal, status: "placed" } });
             return candidate;
         });
     } catch (error) {
@@ -211,13 +205,13 @@ export const placeOrder = expressAsyncHandler(async (req, res, next) => {
 });
 
 const customerOrderFields = "createdAt status grandTotal returnSummary items._id items.product items.name items.title items.image items.quantity items.status items.variantName";
-const adminOrderFields = "createdAt status grandTotal returnSummary isViewed recipient.name recipient.city shippingMethod payment.method payment.ispaid";
-const orderDetailFields = "createdAt updatedAt status grandTotal originalGrandTotal currency payment recipient shippingMethod shippingFee taxAmount isViewed cancellationReason refunds refundDue history items returnSummary returns returnRequests userId";
+const adminOrderFields = "createdAt status grandTotal returnSummary isViewed recipient.name recipient.phone recipient.street recipient.city recipient.postalCode shippingMethod payment.method payment.ispaid";
+const orderDetailFields = "createdAt updatedAt deliveredAt status grandTotal originalGrandTotal currency payment recipient shippingMethod shippingFee taxAmount isViewed cancellationReason refunds refundDue history items returnSummary returns returnRequests userId prescriptionId";
 
 async function orderSummaries(Order, filter, query, admin) {
     const page = readPage(query);
     const [orders, total] = await Promise.all([
-        Order.find(filter).select(admin ? adminOrderFields : customerOrderFields)
+        Order.find(filter).select((admin ? adminOrderFields : customerOrderFields) + " " + returnSummaryFields)
             .sort({ createdAt: -1, _id: -1 }).skip(page.skip).limit(page.limit).lean(),
         Order.countDocuments(filter),
     ]);
@@ -236,7 +230,7 @@ async function orderSummaries(Order, filter, query, admin) {
             }
         }
     }
-    return { success: true, orders, pagination: pagination(page, total) };
+    return { success: true, orders: orders.map(returnListEntry), pagination: pagination(page, total) };
 }
 
 export const getAllOrder = expressAsyncHandler(async (req, res, next) => {
@@ -244,26 +238,21 @@ export const getAllOrder = expressAsyncHandler(async (req, res, next) => {
 
     if (!OrderModel) return next(new ErrorResponse("Model not found!", 400));
 
+    const filter = { isDeleted: false, ...statusFilter(req.query.status, ["pending", "shipped", "delivered", "cancelled"]) };
     const view = readView(req.query, ["summary"]);
-    if (view) {
-        const filter = { isDeleted: false };
-        const status = req.query.status;
-        if (status !== undefined && status !== "") {
-            if (!["pending", "shipped", "delivered", "cancelled"].includes(status)) return next(new ErrorResponse("Invalid order status", 400));
-            filter.status = status;
-        }
+    if (view && req.user.role !== "finance") {
         res.set("Cache-Control", "private, no-store");
         return res.json(await orderSummaries(OrderModel, filter, req.query, true));
     }
+    const { records, pagination } = await findListPage(OrderModel, filter, req.query);
+    const orders = await records.select(returnSummaryFields + " " + (req.user.role === "finance"
+        ? "_id createdAt grandTotal payment.ispaid payment.method status"
+        : "_id createdAt recipient.name recipient.phone recipient.street recipient.city recipient.postalCode grandTotal shippingMethod payment.ispaid payment.method status isViewed"));
 
-    const allOrders = await OrderModel.find({ isDeleted: false })
-        .populate("userId", "name email phone")
-        .sort({ createdAt: -1 });
-
-    return res.status(200).json({
+    return res.set("Cache-Control", "no-store").json({
         success: true,
         message: "All orders fetched.",
-        orders: allOrders,
+        orders: orders.map(returnListEntry), pagination,
     });
 });
 
@@ -277,25 +266,28 @@ export const getUserOrders = expressAsyncHandler(async (req, res, next) => {
         return res.json(await orderSummaries(OrderModel, { userId: req.user._id, isDeleted: false }, req.query, false));
     }
 
-    const orders = await OrderModel.find({
+    const { records, pagination } = await findListPage(OrderModel, {
         userId: req.user._id,
         isDeleted: false,
-    })
-        .populate({
-            path: "items.product",
-            model: "Product",
-        })
-        .sort({ createdAt: -1 });
+    }, req.query);
+    const orders = await records.select(`${returnSummaryFields} _id createdAt grandTotal status items.product items.name items.title items.image items.quantity items.status`)
+        .populate("items.product", "name image");
 
     return res
-        .status(200)
-        .json({ success: true, message: "User orders fetched.", orders });
+        .set("Cache-Control", "no-store")
+        .json({ success: true, message: "User orders fetched.", orders: orders.map(returnListEntry), pagination });
 });
 
 export const getOrderById = expressAsyncHandler(async (req, res, next) => {
     const OrderModel = getLocalOrderModel();
 
     if (!OrderModel) return next(new ErrorResponse("Model not found!", 400));
+
+    if (req.user.role === "finance") {
+        const order = await OrderModel.findOne({ _id: req.params.id, isDeleted: false }).select(financeOrderFields).lean();
+        if (!order) throw new ErrorResponse("Order not found", 404);
+        return res.set("Cache-Control", "no-store").json({ success: true, order: orderWithRefundTracking(order) });
+    }
 
     const view = readView(req.query, ["detail"]);
     const detail = OrderModel.findOne({
@@ -327,15 +319,22 @@ export const getOrderById = expressAsyncHandler(async (req, res, next) => {
 
     return res
         .status(200)
-        .json({ success: true, message: "Order fetched.", order });
+        .json({ success: true, message: "Order fetched.", order, ...(req.user.role === "admin" ? { refundTracking: refundTracking(order) } : {}) });
 });
 
 const lifecycleHandler = action => expressAsyncHandler(async (req, res) => {
     const { order, changed } = await changeOrder(req.params.id, req.user, action, { ...req.body, itemId: req.params.itemId });
     if (changed) {
-        try { emitOrderStatusUpdate(order); } catch (error) { safeError("Order notification failed", error); }
+        try {
+            if (action === "refund") emitOrderReturnUpdate(order);
+            else emitOrderStatusUpdate(order);
+        } catch (error) { safeError("Order notification failed", error); }
     }
-    res.json({ success: true, message: "Order updated.", order });
+    if (req.user.role === "finance") {
+        const paymentView = await getLocalOrderModel().findById(req.params.id).select(financeOrderFields).lean();
+        return res.set("Cache-Control", "no-store").json({ success: true, message: "Order updated.", order: orderWithRefundTracking(paymentView) });
+    }
+    res.json({ success: true, message: "Order updated.", order, ...(req.user.role === "admin" ? { refundTracking: refundTracking(order) } : {}) });
 });
 export const updateOrderStatus = lifecycleHandler("status");
 export const updatePaymentStatus = lifecycleHandler("payment");

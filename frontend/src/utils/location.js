@@ -24,9 +24,12 @@ export function savedRecipient(user) {
         ...Object.fromEntries(addressFieldNames.map(key => [key, address[key] || ""])),
         ...(validPosition(address) || { lat: undefined, lng: undefined }) };
 }
-export function addressFields(data) {
-    return { street: data.display_name || "", city: data.address?.city || data.address?.town || data.address?.village || data.address?.state_district || "",
-        state: data.address?.state || "", postalCode: data.address?.postcode || "", country: data.address?.country || "" };
+export function addressFields(data, { streetOnly = false } = {}) {
+    const address = data.address ?? {};
+    const road = address.road || address.pedestrian || address.residential;
+    const street = streetOnly ? (road ? [address.house_number, road].filter(Boolean).join(" ") : "") : data.display_name || "";
+    return { street, city: address.city || address.town || address.village || address.state_district || "",
+        state: address.state || address.region || "", postalCode: address.postcode || "", country: address.country || "" };
 }
 export async function geocode(kind, value, signal, fetchImpl = fetch) {
     const query = kind === "reverse" ? `reverse?format=json&lat=${value.lat}&lon=${value.lng}` : `search?format=json&limit=1&q=${encodeURIComponent(value)}`;

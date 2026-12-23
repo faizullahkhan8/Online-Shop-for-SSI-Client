@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { create, act } from "react-test-renderer";
 import { useAddressLookup } from "../src/hooks/useAddressLookup.js";
-import { validPosition, samePosition, savedRecipient, geocode, hasDeliveryAddressChanged } from "../src/utils/location.js";
+import { addressFields, validPosition, samePosition, savedRecipient, geocode, hasDeliveryAddressChanged } from "../src/utils/location.js";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -30,6 +30,18 @@ it("recognizes the saved checkout address even after its missing coordinates are
     const pinnedAddress = { ...address, lat: "32.98", lng: "70.58" };
     assert.equal(hasDeliveryAddressChanged(pinnedAddress, { ...recipient, lat: 32.98, lng: 70.58 }), false);
     assert.equal(hasDeliveryAddressChanged(pinnedAddress, { ...recipient, lat: 32.99, lng: 70.58 }), true);
+});
+
+it("extracts a street line separately and leaves missing delivery details empty", () => {
+    const result = {
+        display_name: "123 Main Street, Islamabad, Pakistan",
+        address: { house_number: "123", road: "Main Street", city: "Islamabad", country: "Pakistan" },
+    };
+    assert.deepEqual(addressFields(result, { streetOnly: true }), {
+        street: "123 Main Street", city: "Islamabad", state: "", postalCode: "", country: "Pakistan",
+    });
+    assert.equal(addressFields(result).street, result.display_name);
+    assert.equal(addressFields({ display_name: "Islamabad", address: { city: "Islamabad" } }, { streetOnly: true }).street, "");
 });
 
 it("never geocodes over saved DB address and coordinates", async () => {

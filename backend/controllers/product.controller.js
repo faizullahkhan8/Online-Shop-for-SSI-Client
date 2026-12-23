@@ -5,6 +5,7 @@ import { getRecommendations } from "../services/productRecommendations.js";
 import { prepareBusinessRecords, recordMovement, recordEvent } from "../services/businessRecords.js";
 import { editCatalog, archiveCatalog, adjustInventory } from "../services/catalogLifecycle.js";
 import { checkoutKey } from "../utils/checkoutKey.js";
+import { claimCatalogSkus } from "../services/catalogSku.js";
 import expressAsyncHandler from "express-async-handler";
 import {
     getLocalProductModel,
@@ -54,6 +55,7 @@ export const createProduct = expressAsyncHandler(async (req, res, next) => {
         minPrice,
         maxPrice,
         description,
+        requiresPrescription: data.requiresPrescription,
         details: details || [],
         badges: badges || [],
         category,
@@ -68,6 +70,7 @@ export const createProduct = expressAsyncHandler(async (req, res, next) => {
 
     await prepareBusinessRecords();
     await ProductModel.db.transaction(async session => {
+        await claimCatalogSkus(ProductModel, product, product.variants.map((variant, index) => ({ sku: variant.sku, variantId: variant._id, field: `variants.${index}.sku` })), session);
         await product.save({ session });
         const variants = product.variants.filter(variant => variant.stock > 0);
         if (variants.length) {
@@ -84,7 +87,7 @@ export const createProduct = expressAsyncHandler(async (req, res, next) => {
 });
 
 export const getAllProducts = expressAsyncHandler(async (req, res) => {
-    res.json(await searchCatalog(req.query, { archived: req.archivedCatalog === true }));
+    res.json(await searchCatalog(req.query, { archived: req.archivedCatalog === true, reviewPrescriptions: req.reviewPrescriptions === true }));
 });
 
 export const getStorefrontProducts = expressAsyncHandler(async (req, res) => {
@@ -105,7 +108,7 @@ export const getProductForEdit = expressAsyncHandler(async (req, res, next) => {
     const Product = getLocalProductModel();
     if (!Product) return next(new ErrorResponse("Product model not found", 500));
     const product = await Product.findOne({ _id: id, isArchived: { $ne: true } })
-        .select("_id revision name slug productType requiresPrescription vendor price minPrice maxPrice description details category stock lowStock hasVariants variants badges image imagekitFileId images")
+        .select("_id revision name slug productType vendor price minPrice maxPrice description details category stock lowStock hasVariants variants badges image imagekitFileId images requiresPrescription sku catalogMode options")
         .lean();
     if (!product) return next(new ErrorResponse("Product not found or archived. Restore archived products before editing.", 404));
     return res.json({ success: true, product });

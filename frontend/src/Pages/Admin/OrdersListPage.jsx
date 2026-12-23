@@ -6,41 +6,31 @@ import { useGetAllOrder, useMarkOrderViewed } from "../../api/hooks/orders.api.j
 import { Eye, Package, Loader2, CreditCard, Truck } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useSocket, SOCKET_EVENTS } from "../../context/SocketContext";
+import { useSelector } from "react-redux";
+import { ReturnBadge } from "../../Components/ReturnProgress";
 
 import { useQueryClient } from "@tanstack/react-query";
 
 const OrdersList = () => {
     const queryClient = useQueryClient();
     const [page, setPage] = useState(1);
-    const [orders, setOrders] = useState([]);
-    const { data, loading: loading, error: queryError } = useGetAllOrder({ page });
+    const [status, setStatus] = useState("");
+    const isFinance = useSelector(state => state.auth.user?.role === "finance");
+    const { data, loading, error: queryError, refetch } = useGetAllOrder({ page, status });
+    const orders = data?.orders || [];
     const { markOrderViewed } = useMarkOrderViewed();
     const { socket } = useSocket();
 
     useEffect(() => {
-        if (data?.orders) {
-            setOrders(data.orders);
-        }
-    }, [data?.orders]);
-
-    const handleMarkViewed = async (orderId) => {
-        setOrders(prev => prev.map(o => o._id === orderId ? { ...o, isViewed: true } : o));
-        await markOrderViewed(orderId);
-    };
-
-    // Live socket listener for instant order arrivals
-    useEffect(() => {
         if (!socket) return;
-
-        const handleNewOrder = (data) => {
-            if (data?.order) {
-                setOrders(prev => [{ ...data.order, isViewed: false }, ...prev.filter(o => o._id !== data.order._id)]);
-            }
+        const refresh = () => queryClient.invalidateQueries({ queryKey: ["orders", "list"] });
+        socket.on(SOCKET_EVENTS.ORDER_NEW, refresh);
+        socket.on(SOCKET_EVENTS.ORDER_STATUS_UPDATED, refresh);
+        return () => {
+            socket.off(SOCKET_EVENTS.ORDER_NEW, refresh);
+            socket.off(SOCKET_EVENTS.ORDER_STATUS_UPDATED, refresh);
         };
-
-        socket.on(SOCKET_EVENTS.ORDER_NEW, handleNewOrder);
-        return () => socket.off(SOCKET_EVENTS.ORDER_NEW, handleNewOrder);
-    }, [socket]);
+    }, [socket, queryClient]);
 
     const getStatusStyles = (status) => {
         switch (status?.toLowerCase()) {
@@ -59,10 +49,6 @@ const OrdersList = () => {
         }
     };
 
-    if (queryError) return <QueryError />;
-
-    if (loading) return <PageLoading variant="table" />;
-
     return (
         <div className="space-y-6">
             {/* Header */}
@@ -70,31 +56,43 @@ const OrdersList = () => {
                 <div>
                     <h2 className="text-3xl font-display text-gray-900">Orders</h2>
                     <p className="text-sm text-gray-500 mt-1">
-                        Manage all customer orders ({orders.length} total)
+                        {data?.pagination && `${data.pagination.total} matching orders`}
                     </p>
                 </div>
+                <label className="grid gap-1 text-sm font-semibold text-gray-700">
+                    Order status
+                    <select value={status} onChange={event => { setStatus(event.target.value); setPage(1); }} className="min-h-11 rounded-xl border border-gray-300 bg-white px-3">
+                        <option value="">All statuses</option>
+                        <option value="pending">Pending</option>
+                        <option value="shipped">Shipped</option>
+                        <option value="delivered">Delivered</option>
+                        <option value="cancelled">Cancelled</option>
+                    </select>
+                </label>
             </header>
 
+            {queryError && <QueryError onRetry={refetch} />}
+            {loading && <PageLoading variant="table" />}
             {/* Table */}
-            <div role="region" aria-label="Orders table" tabIndex={0} className="bg-white rounded-2xl border border-gray-200 shadow-sm transition-colors duration-200 overflow-hidden overflow-x-auto">
+            {data && <div role="region" aria-label="Orders table" tabIndex={0} className="bg-white rounded-2xl border border-gray-200 shadow-sm transition-colors duration-200 overflow-hidden overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                     <thead className="bg-gray-50 sticky top-0 z-10">
                         <tr>
                             <th className="px-4 py-3.5 text-left text-xs font-semibold text-gray-700 border-b border-gray-200 whitespace-nowrap">
                                 Order ID
                             </th>
-                            <th className="px-4 py-3.5 text-left text-xs font-semibold text-gray-700 border-b border-gray-200 min-w-[180px]">
+                            {!isFinance && <th className="px-4 py-3.5 text-left text-xs font-semibold text-gray-700 border-b border-gray-200 min-w-[180px]">
                                 Customer
-                            </th>
+                            </th>}
                             <th className="px-4 py-3.5 text-right text-xs font-semibold text-gray-700 border-b border-gray-200 whitespace-nowrap">
                                 Total
                             </th>
-                            <th className="px-4 py-3.5 text-left text-xs font-semibold text-gray-700 border-b border-gray-200 min-w-[200px]">
-                                Delivery city
+                            {!isFinance && <><th className="px-4 py-3.5 text-left text-xs font-semibold text-gray-700 border-b border-gray-200 min-w-[200px]">
+                                Shipping Address
                             </th>
                             <th className="px-4 py-3.5 text-left text-xs font-semibold text-gray-700 border-b border-gray-200 whitespace-nowrap">
                                 Shipping
-                            </th>
+                            </th></>}
                             <th className="px-4 py-3.5 text-center text-xs font-semibold text-gray-700 border-b border-gray-200 whitespace-nowrap">
                                 Payment
                             </th>
@@ -118,27 +116,36 @@ const OrdersList = () => {
                                 >
                                     <td className="px-4 py-3.5 relative">
                                         <div className="flex items-center gap-2.5">
-                                            {!order.isViewed && (
+                                            {!isFinance && !order.isViewed && (
                                                 <span className="w-2.5 h-2.5 rounded-full bg-red-500 ring-4 ring-red-100 shrink-0 animate-pulse" title="New / Unread Order" />
                                             )}
                                             <span className="text-sm font-mono font-medium text-gray-600 group-hover:text-primary transition-colors">
                                                 #{order._id.slice(-8).toUpperCase()}
                                             </span>
                                         </div>
+                                        {order.returnSummary && <div className="lg:hidden">
+                                            <ReturnBadge summary={order.returnSummary} to={`/admin-dashboard/orders/${order._id}#returns`} />
+                                        </div>}
                                     </td>
-                                    <td className="px-4 py-3.5">
+                                    {!isFinance && <td className="px-4 py-3.5">
                                         <p className="text-sm font-medium text-gray-900">
                                             {order.recipient?.name ||
                                                 "Anonymous"}
                                         </p>
-                                    </td>
+                                        <p className="text-xs text-gray-500 mt-0.5">
+                                            {order.recipient?.phone}
+                                        </p>
+                                    </td>}
                                     <td className="px-4 py-3.5 text-right">
                                         <span className="text-sm font-semibold text-gray-900 whitespace-nowrap tabular-nums">
                                             Rs{" "}
                                             {order.grandTotal?.toLocaleString()}
                                         </span>
                                     </td>
-                                    <td className="px-4 py-3.5">
+                                    {!isFinance && <><td className="px-4 py-3.5">
+                                        <p className="text-sm text-gray-700 truncate max-w-[200px]">
+                                            {order.recipient?.street}
+                                        </p>
                                         <p className="text-xs text-gray-500 mt-0.5">
                                             {order.recipient?.city}
                                         </p>
@@ -156,7 +163,7 @@ const OrdersList = () => {
                                                   order.shippingMethod.slice(1)
                                                 : "Standard"}
                                         </div>
-                                    </td>
+                                    </td></>}
                                     <td className="px-4 py-3.5 text-center">
                                         <div
                                             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-semibold ${
@@ -195,15 +202,18 @@ const OrdersList = () => {
                                                 .toUpperCase() +
                                                 order.status.slice(1)}
                                         </span>
+                                        {order.returnSummary && <div className="hidden lg:block">
+                                            <ReturnBadge summary={order.returnSummary} to={`/admin-dashboard/orders/${order._id}#returns`} />
+                                        </div>}
                                     </td>
                                     <td className="px-4 py-3.5 text-right relative">
                                         <Link
                                             to={`/admin-dashboard/orders/${order._id}`}
-                                            onClick={() => handleMarkViewed(order._id)}
+                                            onClick={isFinance ? undefined : () => markOrderViewed(order._id)}
                                             className="p-1.5 rounded-lg hover:bg-primary-pale text-gray-400 hover:text-primary inline-flex items-center justify-center transition-colors relative"
                                             title="View Order Details"
                                         >
-                                            {!order.isViewed && (
+                                            {!isFinance && !order.isViewed && (
                                                 <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-red-500 rounded-full animate-pulse border border-white"></span>
                                             )}
                                             <Eye
@@ -214,11 +224,12 @@ const OrdersList = () => {
                                 </tr>
                             ))
                         ) : (
-                            <TableEmptyState />
+                            <TableEmptyState filtered={Boolean(status)} columns={isFinance ? 6 : 9} />
                         )}
                     </tbody>
                 </table>
-            </div>
+            </div>}
+            <Pagination compact currentPage={data?.pagination?.page} totalPages={data?.pagination?.totalPages} onPageChange={setPage} />
         </div>
     );
 };
@@ -236,9 +247,9 @@ const TableLoadingState = () => (
     </tr>
 );
 
-const TableEmptyState = () => (
+const TableEmptyState = ({ filtered, columns }) => (
     <tr>
-        <td colSpan="9" className="px-8 py-20 text-center">
+        <td colSpan={columns} className="px-8 py-20 text-center">
             <div className="flex flex-col items-center gap-3">
                 <Package size={40} className="text-gray-300" />
                 <div>
@@ -246,10 +257,9 @@ const TableEmptyState = () => (
                         No orders found
                     </p>
                     <p className="text-sm text-gray-500 mt-1">
-                        Orders will appear here once customers place them
+                        {filtered ? "Choose a different status to see more orders." : "Orders will appear here once customers place them."}
                     </p>
                 </div>
-                <Pagination currentPage={page} totalPages={data?.pagination?.totalPages} onPageChange={setPage} />
         </div>
         </td>
     </tr>

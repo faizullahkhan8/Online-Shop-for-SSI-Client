@@ -9,20 +9,21 @@ function encryptionKey(name = "ENCRYPTION_KEY") {
     return Buffer.from(value, "utf8");
 }
 
-export function encrypt(text) {
+export function encrypt(text, keyName = "ENCRYPTION_KEY") {
     if (!text) return text;
-    const key = encryptionKey();
+    const key = encryptionKey(keyName);
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
     const encrypted = Buffer.concat([cipher.update(text, "utf8"), cipher.final()]);
     return ["v2", iv.toString("hex"), cipher.getAuthTag().toString("hex"), encrypted.toString("hex")].join(":");
 }
 
-export function decrypt(text) {
+export function decrypt(text, keyName = "ENCRYPTION_KEY") {
     if (!text) return text;
     // Legacy CBC values require an explicit key, never a source-code fallback.
     const modern = text.startsWith("v2:");
-    const key = encryptionKey(!modern && process.env.LEGACY_ENCRYPTION_KEY ? "LEGACY_ENCRYPTION_KEY" : "ENCRYPTION_KEY");
+    const useLegacyKey = !modern && keyName === "ENCRYPTION_KEY" && process.env.LEGACY_ENCRYPTION_KEY;
+    const key = encryptionKey(useLegacyKey ? "LEGACY_ENCRYPTION_KEY" : keyName);
     try {
         const parts = text.split(":");
         if (modern) {

@@ -7,7 +7,7 @@ import { removeFromCart, updateQuantity } from "../store/slices/cartSlice";
 import { getImageUrl } from "../utils/imageHelper";
 import { toast } from "react-toastify";
 
-const CartDrawer = ({ isOpen, onClose }) => {
+const CartDrawer = ({ isOpen, onClose, onCheckout }) => {
     const dispatch = useDispatch();
     const navigate = useNavigate();
     const cartItems = useSelector((state) => state.cart.items || []);
@@ -147,10 +147,7 @@ const CartDrawer = ({ isOpen, onClose }) => {
                         </div>
                         <div className="flex flex-col gap-2.5">
                             <button
-                                onClick={() => {
-                                    onClose();
-                                    navigate("/checkout");
-                                }}
+                                onClick={onCheckout}
                                 className="w-full py-3.5 bg-primary hover:bg-primary-dark text-white rounded-xl font-bold text-sm tracking-wide transition-colors cursor-pointer shadow-sm flex items-center justify-center gap-2"
                             >
                                 Checkout
