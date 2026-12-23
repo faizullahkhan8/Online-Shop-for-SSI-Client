@@ -4,6 +4,7 @@ import { safeError } from "../utils/safeLog.js";
 import asyncHandler from "express-async-handler";
 import {
     getLocalUserModel,
+    getLocalOrderModel,
     getLocalWishlistModel,
     getLocalProductModel,
 } from "../config/localDb.js";
@@ -17,7 +18,7 @@ import { accountRoles, staffRoles } from "../utils/staffRoles.js";
 import { prepareBusinessRecords, recordEvent } from "../services/businessRecords.js";
 import { randomUUID } from "node:crypto";
 
-import { profileAddresses } from "../utils/profileAddresses.js";
+import { profileAddresses, recoverDeliveryCoordinates } from "../utils/profileAddresses.js";
 
 import { generateOTP, hashOTP, matchesOTP } from "../utils/otp.js";
 import { normalizePhone } from "../services/sms/config.js";
@@ -216,6 +217,16 @@ export const getUser = asyncHandler(async (req, res, next) => {
 
     if (!user) {
         return next(new ErrorResponse("User not found", 404));
+    }
+
+    if (String(req.user._id) === String(user._id)) {
+        const address = user.addresses?.[0];
+        try {
+            const pin = await recoverDeliveryCoordinates(getLocalOrderModel(), user._id, address);
+            if (pin) address.set(pin);
+        } catch (error) {
+            safeError("Could not recover saved delivery location:", error);
+        }
     }
 
     return res.status(200).json({

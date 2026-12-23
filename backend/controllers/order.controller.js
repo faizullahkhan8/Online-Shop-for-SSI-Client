@@ -2,7 +2,7 @@ import { readView, readPage, pagination } from "../utils/readRepresentation.js";
 import { postFullPayment } from "../services/paymentPosting.js";
 import { prepareBusinessRecords, recordEvent, recordMovement } from "../services/businessRecords.js";
 import { enqueueNotification } from "../services/notificationOutbox.js";
-import { profileAddresses } from "../utils/profileAddresses.js";
+import { deliveryCoordinates, profileAddresses, sameDeliveryAddress } from "../utils/profileAddresses.js";
 import { safeError } from "../utils/safeLog.js";
 import { checkoutKey, replayOrder } from "../utils/checkoutKey.js";
 import { changeOrder } from "../services/orderLifecycle.js";
@@ -179,6 +179,17 @@ export const placeOrder = expressAsyncHandler(async (req, res, next) => {
                 await recordMovement(session, { key: `sale:${candidate._id}:${item.product}:${item.variantId || "shared"}`, product: item.product, variantId: item.variantId, delta: -item.quantity, balance: variantStock ? updated.variants.id(item.variantId).stock : updated.stock, actor: req.user._id, reason: "Order placed", sourceType: "order", sourceId: String(candidate._id) });
             }
             await candidate.save({ session });
+            // Completing a checkout with the same saved address can fill its previously missing pin.
+            const pin = deliveryCoordinates(candidate.recipient);
+            if (pin && String(orderUserId) === String(req.user._id)) {
+                const customer = await UserModel.findById(orderUserId).select("addresses").session(session).lean();
+                const saved = customer?.addresses?.[0];
+                if (sameDeliveryAddress(saved, candidate.recipient) && !deliveryCoordinates(saved)) {
+                    await UserModel.updateOne({ _id: orderUserId }, {
+                        $set: { "addresses.0.lat": pin.lat, "addresses.0.lng": pin.lng },
+                    }, { session });
+                }
+            }
             await recordEvent(session, { key: `order:${candidate._id}:placed`, aggregate: "order", recordId: candidate._id, action: "placed", actor: req.user._id, details: { total: grandTotal, currency: candidate.currency, taxAmount: charges.taxAmount, shippingFee: charges.shippingFee, shippingMethod: charges.shippingMethod } });
             await enqueueNotification(session, { key: `order:${candidate._id}:placed`, sourceType: "order", sourceId: candidate._id, eventName: "ORDER_PLACED", phone: recipient.phone, userId: candidate.userId, payload: { name: recipient.name, orderId: String(candidate._id), amount: grandTotal, status: "placed" } });
             return candidate;

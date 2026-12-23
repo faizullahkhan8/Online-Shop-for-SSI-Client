@@ -2176,6 +2176,55 @@ describe("P1 and P2 account, shopping, reporting, and socket regressions", { con
         assert.equal((await request("/settings", { method: "PUT", cookie: adminAuth.cookie, body: { advancedShipping: { storeLocation: { lat: 91, lng: 0 } } } })).status, 400);
     });
 
+    it("recovers an exact previous delivery pin and preserves it on checkout without overwriting changed addresses", async () => {
+        const User = db.getLocalUserModel();
+        const previous = (await User.findById(customer._id).lean()).addresses;
+        const path = `/users/update/${customer._id}`;
+        const profilePath = `/users/get/${customer._id}`;
+        const address = { street: "Delivery regression street", city: "Islamabad", postalCode: "44000", country: "Pakistan" };
+        const pin = { lat: 33.7, lng: 73 };
+        const save = addresses => request(path, { method: "PUT", cookie: customerAuth.cookie, body: { addresses } });
+        const get = () => request(profilePath, { cookie: customerAuth.cookie });
+        const item = await product(10);
+        const place = (details) => request("/orders/place-order", {
+            method: "POST", cookie: customerAuth.cookie,
+            body: orderPayload(item, { recipient: { name: "Test customer", phone: "00000000000", ...details } }),
+        });
+        try {
+            await db.getLocalSettingsModel().updateOne({}, { $set: {
+                "advancedShipping.freeDeliveryEnabled": true, "advancedShipping.freeDeliveryRadiusKm": 3,
+                "advancedShipping.storeLocation": pin,
+            } });
+            assert.equal((await save([address])).status, 200);
+            const first = await place({ ...address, ...pin });
+            assert.equal(first.status, 201, JSON.stringify(first.body));
+            assert.equal(first.body.order.shippingFee, 0);
+            assert.equal((await User.findById(customer._id).lean()).addresses[0].lat, pin.lat);
+
+            // Simulate a legacy profile that stored the address but omitted both coordinates.
+            assert.equal((await save([address])).status, 200);
+            const loaded = await get();
+            assert.equal(loaded.body.user.addresses[0].lat, pin.lat);
+            assert.equal(loaded.body.user.addresses[0].lng, pin.lng);
+            assert.equal((await User.findById(customer._id).lean()).addresses[0].lat, undefined);
+            assert.equal((await request(profilePath, { cookie: (await login(other)).cookie })).status, 403);
+
+            const changed = { ...address, street: "A different delivery street" };
+            assert.equal((await place({ ...changed, ...pin })).status, 201);
+            assert.equal((await User.findById(customer._id).lean()).addresses[0].lat, undefined);
+            assert.equal((await place({ ...address, ...pin })).status, 201);
+            assert.equal((await User.findById(customer._id).lean()).addresses[0].lng, pin.lng);
+
+            // A previous order with a different pin cannot replace an already saved pin.
+            assert.equal((await place({ ...address, lat: 33.8, lng: 73 })).status, 201);
+            assert.equal((await get()).body.user.addresses[0].lat, pin.lat);
+            assert.equal((await save([address])).status, 200);
+            assert.equal((await get()).body.user.addresses[0].lat, undefined);
+        } finally {
+            await User.updateOne({ _id: customer._id }, { $set: { addresses: previous } });
+        }
+    });
+
     it("checks review eligibility during a customer journey through checkout, cancellation and logout", async () => {
         const nativeFetch = globalThis.fetch;
         process.env.SMS_GATE_USERNAME = "test-only"; process.env.SMS_GATE_PASSWORD = "test-only";
