@@ -38,7 +38,10 @@ it("exposes prescription upload and refresh actions while preventing a duplicate
         try {
             await act(async () => { renderer = create(view()); });
             assert.equal(button("Upload for review").props.disabled, true);
-            await act(async () => { renderer.root.findByType("input").props.onChange({ target: { files: [{ name: "test.png" }] } }); });
+            await act(async () => { renderer.root.findByType("input").props.onChange({ target: { files: [{ name: "invalid.pdf", type: "application/pdf", size: 100 }] } }); });
+            assert.equal(button("Upload for review").props.disabled, true);
+            assert.ok(renderer.root.findAll(node => node.props.role === "alert").some(node => node.children.includes("Choose a JPG, PNG or WebP image up to 5 MB.")));
+            await act(async () => { renderer.root.findByType("input").props.onChange({ target: { files: [{ name: "test.png", type: "image/png", size: 100 }] } }); });
             let attempt;
             await act(async () => { attempt = button("Upload for review").props.onClick(); void button("Upload for review").props.onClick(); });
             assert.equal(uploads, 1);
@@ -52,6 +55,15 @@ it("exposes prescription upload and refresh actions while preventing a duplicate
             status.data = { status: "not_required", items: [] };
             await act(async () => { renderer.update(view()); });
             assert.equal(renderer.toJSON(), null);
+            status.isFetching = true;
+            await act(async () => { renderer.update(view()); });
+            assert.ok(renderer.root.findAll(node => node.props.role === "status").some(node => node.children.join("").includes("Checking prescription requirements")));
+            status.isFetching = false;
+            status.isError = true;
+            status.isSuccess = false;
+            await act(async () => { renderer.update(view()); });
+            await act(async () => { button("Retry check").props.onClick(); });
+            assert.equal(rechecks, 2);
         } finally {
             if (renderer) await act(async () => { renderer.unmount(); });
         }

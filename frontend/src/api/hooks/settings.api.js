@@ -8,7 +8,7 @@ export const useGetSettings = ({ admin = false } = {}) => {
     const queryKey = ["settings", admin ? "admin" : "public"];
     const url = admin ? `${SETTINGS_ROUTES.GET}/admin` : SETTINGS_ROUTES.GET;
 
-    const { data, isLoading: loading, error } = useQuery({
+    const { data, isLoading: loading, isFetching: fetching, error, refetch } = useQuery({
         queryKey,
         queryFn: async () => {
             const response = await apiClient.get(url);
@@ -33,7 +33,7 @@ export const useGetSettings = ({ admin = false } = {}) => {
         }
     };
 
-    return { getSettings, loading, data, error };
+    return { getSettings, loading, fetching, data, error, refetch };
 };
 
 export const useUpdateSettings = () => {

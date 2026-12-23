@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { geocode, samePosition, validPosition } from "../utils/location.js";
 
-export function useAddressLookup({ position, text = "", savedPosition, savedText = "", lookupSavedAddress = false, searchText = text, onPosition, onAddress }) {
+export function useAddressLookup({ position, text = "", savedPosition, savedText = "", lookupSavedAddress = false, searchText = text, retryKey = 0, onPosition, onAddress }) {
     const latest = useRef({ position, text, onPosition, onAddress });
     const forwardPin = useRef(null), reverseText = useRef(null);
     const [reverseBusy, setReverseBusy] = useState(false), [forwardBusy, setForwardBusy] = useState(false);
@@ -45,6 +45,6 @@ export function useAddressLookup({ position, text = "", savedPosition, savedText
             finally { clearTimeout(timeout); if (active) setForwardBusy(false); }
         }, 1500);
         return () => { active = false; clearTimeout(timer); controller.abort(); setForwardBusy(false); };
-    }, [text, savedText, searchText, lookupSavedAddress, savedPosition?.lat, savedPosition?.lng]);
+    }, [text, savedText, searchText, lookupSavedAddress, savedPosition?.lat, savedPosition?.lng, retryKey]);
     return reverseBusy || forwardBusy;
 }

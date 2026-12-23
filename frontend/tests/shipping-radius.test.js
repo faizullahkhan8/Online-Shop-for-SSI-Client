@@ -1,6 +1,6 @@
 import { it } from "node:test";
 import assert from "node:assert/strict";
-import { deliveryDistanceKm, isWithinFreeDeliveryRadius } from "../src/utils/shippingRadius.js";
+import { checkoutShippingFee, deliveryDistanceKm, isWithinFreeDeliveryRadius } from "../src/utils/shippingRadius.js";
 import { calculateOrderCharges } from "../../backend/utils/orderPricing.js";
 
 it("matches the server radius decision at zero, inside, exact boundary and outside", () => {
@@ -25,4 +25,26 @@ it("does not advertise free delivery for disabled, missing or invalid radius inp
     for (const radius of [0, -1, "", Infinity, NaN]) assert.equal(isWithinFreeDeliveryRadius({ ...config, freeDeliveryRadiusKm: radius }, destination), false);
     assert.equal(isWithinFreeDeliveryRadius({ ...config, freeDeliveryEnabled: false }, destination), false);
     assert.equal(isWithinFreeDeliveryRadius({ ...config, freeDeliveryCities: [] }, destination), true);
+});
+
+it("calculates the current checkout shipping amount with the backend rules", () => {
+    const destination = { city: "Islamabad District", lat: 33.701, lng: 73 };
+    const configs = [
+        { calculationMethod: "flat" },
+        { calculationMethod: "percentage", percentageRate: 12.5 },
+        { calculationMethod: "city_based", cityRates: [{ city: "Islam", fee: 75 }, { city: "Islamabad", fee: 200 }] },
+        { calculationMethod: "distance", distanceRatePerKm: 100, storeLocation: { lat: 33.7, lng: 73 } },
+        { calculationMethod: "flat", conditionalOverride: { enabled: true, operator: "greater_than", orderValueThreshold: 1000, overrideFee: 25 } },
+        { calculationMethod: "flat", freeDeliveryEnabled: true, storeLocation: { lat: 33.7, lng: 73 }, freeDeliveryRadiusKm: 3 },
+    ];
+    for (const advancedShipping of configs) {
+        for (const shippingMethod of ["standard", "pickup"]) {
+            const settings = { shippingMethod, shippingFee: 150, advancedShipping };
+            assert.equal(checkoutShippingFee(settings, 1200, destination), calculateOrderCharges(settings, 1200, destination).shippingFee);
+        }
+    }
+    const settings = { shippingFee: 150, advancedShipping: configs.at(-1) };
+    assert.equal(checkoutShippingFee(settings, 1200, { city: "Islamabad" }), null);
+    assert.equal(checkoutShippingFee(settings, 1200, destination), 0);
+    assert.equal(checkoutShippingFee(settings, 1200, { ...destination, lat: 34 }), 150);
 });
